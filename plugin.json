@@ -1,0 +1,12 @@
+{
+  "$schema": "https://pi.dev/schemas/pi-roam-plugin.schema.json",
+  "name": "silacode.memory",
+  "title": "Pi Roam Memory",
+  "description": "Time-aware memory for Pi Roam. Search and edit memories in an Obsidian vault, with optional automatic extraction.",
+  "icon": "history",
+  "requires": [
+    "pi.harness",
+    "pi.sessions"
+  ],
+  "version": "1.0.0"
+}

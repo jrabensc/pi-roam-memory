@@ -1,0 +1,12 @@
+node_modules/
+*.sqlite*
+.env*
+.DS_Store
+*.log
+*.db
+*.db-*
+*.pem
+*.key
+.obsidian/
+AI Memory/
+coverage/

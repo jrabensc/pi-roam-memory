@@ -1,0 +1,47 @@
+{
+  "name": "pi-roam-memory",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "check": "tsc --noEmit",
+    "test": "node --test test/*.test.ts",
+    "test:pi": "node --import @earendil-works/pi-roam/v1/testing/register --test test/pi.integration.ts"
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-roam": ">=1.10.0 <2"
+  },
+  "dependencies": {
+    "chokidar": "6.0.1",
+    "luxon": "3.7.2",
+    "uuid": "14.0.3",
+    "yaml": "2.9.1",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@types/luxon": "^3.7.6",
+    "@types/node": "^26.6.12",
+    "@types/react": "^19.3.4",
+    "typescript": "^7.1.2"
+  },
+  "exports": {
+    "./contract.ts": "./contract.ts"
+  },
+  "description": "Time-aware memory for Pi Roam. Search and edit memories in an Obsidian vault, with optional automatic extraction.",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/silacode/pi-roam-memory.git"
+  },
+  "homepage": "https://github.com/silacode/pi-roam-memory#readme",
+  "bugs": {
+    "url": "https://github.com/silacode/pi-roam-memory/issues"
+  },
+  "peerDependenciesMeta": {
+    "@earendil-works/pi-roam": {
+      "optional": true
+    }
+  }
+}

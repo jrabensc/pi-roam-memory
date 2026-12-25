@@ -1,0 +1,188 @@
+import { createHash, randomUUID } from "node:crypto";
+import {
+  existsSync,
+  readFileSync,
+  writeFileSync,
+  renameSync,
+  mkdirSync,
+  realpathSync,
+  statSync,
+} from "node:fs";
+import { join, isAbsolute } from "node:path";
+import { Engine, commandOf } from "./engine.ts";
+import { options, scopes, type Settings } from "./config.ts";
+import { transport } from "./transport.ts";
+import { Models } from "./models.ts";
+import type { Turn, Intelligence } from "./types.ts";
+
+export interface SessionEvent {
+  kind: "recall" | "capture" | "compact";
+  person: string;
+  project: string;
+  source: string;
+  at: string;
+  user: string;
+  answer: string;
+  ids: string[];
+}
+const envKey = (provider: "typesafe" | "openrouter") =>
+  process.env[provider === "typesafe" ? "TYPESAFE_API_KEY" : "OPENROUTER_API_KEY"];
+/** One owner-bound installation. Never send model credentials or the file system path down to workers. */
+export class Service {
+  readonly dir: string;
+  readonly file: string;
+  #settings: Settings = options.parse({});
+  #engine?: Engine;
+  #owner = "";
+  #stopping = false;
+  #controller?: AbortController;
+  #switching = false;
+  #error = "";
+  #fixture?: Intelligence;
+  constructor(dir: string, fixture?: Intelligence) {
+    this.dir = dir;
+    this.file = join(dir, "config.json");
+    this.#fixture = fixture;
+    if (!existsSync(this.file)) {
+      // A new installation works without API keys. Never change an owner's saved choice.
+      this.#settings.capture = !!fixture || !!(envKey("typesafe") && envKey("openrouter"));
+      return;
+    }
+    try {
+      const data = JSON.parse(readFileSync(this.file, "utf8"));
+      if (typeof data.owner !== "string" || !data.owner) throw new Error();
+      this.#owner = data.owner;
+      this.#settings = options.parse(data.settings);
+      this.open();
+    } catch {
+      this.#error = "Could not start. Check the vault, credentials and saved configuration.";
+    }
+  }
+  get online() {
+    return !!this.#engine && !this.#switching && !this.#stopping;
+  }
+  private validate(settings: Settings) {
+    if (!settings.enabled) return;
+    if (!isAbsolute(settings.vault) || !statSync(settings.vault).isDirectory())
+      throw new Error("Choose an existing absolute vault path.");
+    if (settings.zone) new Intl.DateTimeFormat("en", { timeZone: settings.zone });
+    if (settings.capture && !this.#fixture && (!envKey("typesafe") || !envKey("openrouter")))
+      throw new Error("Set TYPESAFE_API_KEY and OPENROUTER_API_KEY for automatic capture.");
+  }
+  private persist() {
+    mkdirSync(this.dir, { recursive: true, mode: 0o700 });
+    const tmp = join(this.dir, randomUUID() + ".tmp");
+    writeFileSync(tmp, JSON.stringify({ owner: this.#owner, settings: this.#settings }), {
+      flag: "wx",
+      mode: 0o600,
+    });
+    renameSync(tmp, this.file);
+  }
+  private open() {
+    const cfg = this.#settings;
+    if (!cfg.enabled || this.#stopping) return;
+    this.validate(cfg);
+    const root = join(realpathSync(cfg.vault), cfg.folder);
+    const id = createHash("sha256")
+      .update(JSON.stringify([this.#owner, root]))
+      .digest("hex");
+    this.#controller = new AbortController();
+    const models = this.#fixture ?? new Models(transport(envKey, fetch, this.#controller.signal));
+    this.#engine = new Engine(root, join(this.dir, id + ".sqlite"), cfg, models);
+    this.#engine.start();
+  }
+  private async stop() {
+    const old = this.#engine;
+    this.#engine = undefined;
+    this.#controller?.abort();
+    await old?.close();
+  }
+  async close() {
+    this.#stopping = true;
+    await this.stop();
+  }
+  async control(owner: string, action: "load" | "save" | "rebuild" | "review", value: string) {
+    if (this.#owner && owner !== this.#owner) throw new Error("Another owner manages this vault.");
+    if (this.#switching) throw new Error("Memory settings are being saved.");
+    if (action === "save") {
+      const raw = JSON.parse(value);
+      // Session controls may have changed since a settings panel was opened.
+      const cfg = options.parse({
+        ...raw,
+        projects: this.#settings.projects,
+        temporary: this.#settings.temporary,
+      });
+      this.validate(cfg);
+      this.#switching = true;
+      try {
+        await this.stop();
+        this.#owner = owner;
+        this.#settings = cfg;
+        this.persist();
+        this.open();
+        this.#error = "";
+      } catch (e) {
+        this.#error = "Check the vault path and file permissions.";
+        throw e;
+      } finally {
+        this.#switching = false;
+      }
+    }
+    if (action === "rebuild") this.#engine?.rebuild();
+    if (action === "review") {
+      if (!this.#settings.capture) throw new Error("Enable automatic extraction first.");
+      this.#engine?.consolidate();
+    }
+    return JSON.stringify({
+      settings: this.#settings,
+      online: !!this.#engine,
+      notes: this.#engine?.size,
+      queue: this.#engine?.queue.stats(),
+      error: this.#error,
+      ready: !!this.#fixture || !!(envKey("typesafe") && envKey("openrouter")),
+    });
+  }
+  event(session: string, event: SessionEvent) {
+    const engine = this.#engine,
+      cfg = this.#settings;
+    if (!engine || !this.#owner || event.person !== this.#owner || this.#switching) return "";
+    const p = event.project;
+    const cmd = commandOf(event.user);
+    if (cmd?.[1].toLowerCase() === "memory" && event.kind === "recall") {
+      const mode = cmd[2]?.trim().toLowerCase();
+      if (mode === "temporary" || mode === "resume") {
+        cfg.temporary = cfg.temporary.filter((s) => s !== session);
+        if (mode === "temporary") {
+          engine.invalidate();
+          cfg.temporary.push(session);
+          engine.queue.purgeSession(session);
+        }
+      } else if (p && mode && ["combined", "project", "off"].includes(mode)) {
+        cfg.projects[p] = mode as "combined" | "project" | "off";
+        if (mode === "off") {
+          engine.invalidate();
+          engine.queue.cancel("project:" + p);
+        }
+      } else
+        return "Use /memory temporary or /memory resume. In a project: /memory combined, /memory project or /memory off.";
+      this.persist();
+      return `Memory setting applied: ${mode}.`;
+    }
+    const scope = scopes(cfg, session, p)[0];
+    if (!scope) return "";
+    const source = (s: string) => `${session}:${s}`;
+    const t: Turn = {
+      id: source(event.source),
+      session,
+      scope,
+      at: event.at,
+      zone: engine.zone,
+      user: event.user,
+      assistant: event.answer,
+    };
+    if (event.kind === "recall") return cmd ? engine.command(t, p) : engine.recall(t, p);
+    if (event.kind === "compact") engine.compact(scope, session, t.id, event.ids.map(source));
+    else engine.capture(t);
+    return "";
+  }
+}
