@@ -1,6 +1,13 @@
 import { z } from "zod";
 import { operation } from "./types.ts";
-import type { Transport } from "./models.ts";
+import { AuthorizationUnavailable, type Transport } from "./models.ts";
+
+export type ProviderName = "typesafe" | "openrouter";
+export type RequestScope = { scope: string; session?: string };
+export interface NativeProviders {
+  ready(): Promise<boolean>;
+  authorize(name: ProviderName, target: RequestScope, signal: AbortSignal): Promise<string>;
+}
 
 export const models = {
   jev: "jev-latest",
@@ -26,23 +33,33 @@ const schema = z.toJSONSchema(z.object({ operations: z.array(operation) }), { ta
 
 /** Server-only transport. No credentials or prompts in the error path. */
 export function transport(
-  key: (provider: "typesafe" | "openrouter") => string | undefined,
+  authorize: (provider: ProviderName, signal: AbortSignal) => Promise<string>,
   send: typeof fetch = fetch,
   signal?: AbortSignal,
 ): Transport {
   async function call(route: keyof typeof endpoints, data: object) {
-    const token = key(route === "jev" ? "typesafe" : "openrouter");
-    if (!token) throw new Error(`Missing credentials: ${route}`);
     const timeout = AbortSignal.timeout(route === "deep" ? 90000 : 25000);
+    const budget = signal ? AbortSignal.any([timeout, signal]) : timeout;
+    let token: string;
+    try {
+      budget.throwIfAborted();
+      token = await authorize(route === "jev" ? "typesafe" : "openrouter", budget);
+      if (!token) throw new Error();
+      budget.throwIfAborted();
+    } catch {
+      throw new AuthorizationUnavailable("Pi Roam provider authorization unavailable");
+    }
     const res = await send(endpoints[route], {
       method: "POST",
       redirect: "error",
-      signal: signal ? AbortSignal.any([timeout, signal]) : timeout,
+      signal: budget,
       headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
       body: JSON.stringify({ model: models[route], ...data }),
     });
     if (!res.ok) {
       await res.body?.cancel();
+      if (res.status === 401 || res.status === 403)
+        throw new AuthorizationUnavailable("Provider denied authorization");
       throw new Error(`${route} HTTP ${res.status}`);
     }
     return (await res.json()) as Record<string, unknown>;

@@ -1,6 +1,8 @@
 import { z } from "zod";
 import { operation, type Intelligence, type Note, type Operation, type Review, type Turn } from "./types.ts";
 
+export class AuthorizationUnavailable extends Error {}
+
 export interface Transport {
   decide(
     model: "jev" | "luna",
@@ -68,7 +70,8 @@ async function classify(io: Transport, model: "jev" | "luna", turn: Turn) {
   let answers;
   try {
     answers = await io.decide(model, { user: turn.user, context: turn.context }, questions);
-  } catch {
+  } catch (error) {
+    if (error instanceof AuthorizationUnavailable) throw error;
     return; // The next stage must still consider the user turn.
   }
   if (!answers) return;
@@ -203,7 +206,8 @@ export class Models implements Intelligence {
     if (first?.factual || second?.factual) {
       try {
         spans = literalSpans(await this.io.extract(turn.user), turn.user);
-      } catch {
+      } catch (error) {
+        if (error instanceof AuthorizationUnavailable) throw error;
         /* The original user evidence remains available to the generator. */
       }
     }

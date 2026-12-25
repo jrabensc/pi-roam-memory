@@ -23,7 +23,7 @@ Requires Pi Roam 1.10.x or a compatible 1.x release, Git, and an existing vault 
 pi-roam plugin install git:github.com/silacode/pi-roam-memory
 ```
 
-No clone, build or manual npm install is needed for the Git source. To pin a release, append `@v1.0.0` to the source. To update an unpinned installation, use the Plugins page or `pi-roam plugin update git:github.com/silacode/pi-roam-memory`.
+No clone, build or manual npm install is needed for the Git source. To pin a release, append `@v1.0.1` to the source. To update an unpinned installation, use the Plugins page or `pi-roam plugin update git:github.com/silacode/pi-roam-memory`.
 
 ## Try it
 
@@ -33,9 +33,11 @@ Search runs locally. The selected conversation model sees recalled excerpts when
 
 ## Optional: automatic memory
 
-Provide `TYPESAFE_API_KEY` and `OPENROUTER_API_KEY` through the Pi **server process** environment and restart the server. Then enable **Extract memories automatically** and save. Shell exports may not reach a desktop app. Never paste keys into chat, a note or a GitHub issue.
+If you already use the standard **TypeSafe** and **OpenRouter** providers at Global in Pi Roam, enable **Extract memories automatically** and save. No separate keys, environment variables, or restart are required. Otherwise, add the missing sign-ins in **Global → Settings → + New → Model provider**, then refresh the memory settings.
 
-This enables background classification, extraction and scheduled reviews. It sends eligible text and relevant notes to external providers and may incur charges. The settings indicator checks for keys, not authorization or model availability. Refresh processing status to see pending and failed jobs. **Consolidate now** queues a deep review; **Rebuild index** refreshes search after external edits.
+The server asks Pi Roam for authorization on each provider request. Key rotation and removal take effect on the next request. The plugin does not save keys. It requires one unambiguous Global login of each kind with **Use** access for the origin. It does not route through custom gateways, project-only accounts, or providers with custom connection/model configuration (including `models.json` entries that require a worker-bound model revision). Provider readiness checks sign-in metadata, not billing or live inference.
+
+This enables background classification, extraction and scheduled reviews. It sends eligible text and relevant notes to external providers and may incur charges. Refresh processing status to see pending and failed jobs. **Consolidate now** queues a deep review; **Rebuild index** refreshes search after external edits.
 
 ## Controls
 

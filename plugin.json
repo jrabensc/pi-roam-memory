@@ -6,7 +6,8 @@
   "icon": "history",
   "requires": [
     "pi.harness",
-    "pi.sessions"
+    "pi.sessions",
+    "pi.providers"
   ],
-  "version": "1.0.0"
+  "version": "1.0.1"
 }

@@ -17,6 +17,7 @@ import {
   thingServer,
 } from "@earendil-works/pi-roam/v1/server";
 import { memory, Memory } from "./contract.ts";
+import { piProviders } from "./providers.ts";
 import { Service } from "./src/service.ts";
 
 export default defineFacet((host) => {
@@ -24,7 +25,10 @@ export default defineFacet((host) => {
   contribute(host, memory.id("runtime"), (self) => {
     const runtime = self.registry(ServerRuntime);
     self.onLive(async (ctx) => {
-      const active = new Service(join(runtime.value.dataDir, "personal-memory"));
+      const active = new Service(
+        join(runtime.value.dataDir, "personal-memory"),
+        piProviders(runtime.value.host),
+      );
       service = active;
       try {
         await untilAborted(ctx);

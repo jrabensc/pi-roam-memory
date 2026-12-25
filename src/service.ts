@@ -11,7 +11,7 @@ import {
 import { join, isAbsolute } from "node:path";
 import { Engine, commandOf } from "./engine.ts";
 import { options, scopes, type Settings } from "./config.ts";
-import { transport } from "./transport.ts";
+import { transport, type NativeProviders, type RequestScope } from "./transport.ts";
 import { Models } from "./models.ts";
 import type { Turn, Intelligence } from "./types.ts";
 
@@ -25,8 +25,21 @@ export interface SessionEvent {
   answer: string;
   ids: string[];
 }
-const envKey = (provider: "typesafe" | "openrouter") =>
-  process.env[provider === "typesafe" ? "TYPESAFE_API_KEY" : "OPENROUTER_API_KEY"];
+function nativeModels(providers: NativeProviders, signal: AbortSignal): Intelligence {
+  const at = (target: RequestScope) =>
+    new Models(transport((name, budget) => providers.authorize(name, target, budget), fetch, signal));
+  return {
+    form(turn, notes) {
+      return at({ scope: turn.scope, session: turn.session }).form(turn, notes);
+    },
+    review(reason, notes, turns, proposed) {
+      const scope = turns[0]?.scope ?? notes[0]?.scope;
+      if (!scope) return Promise.resolve([]);
+      const session = reason === "conflict" || reason === "compaction" ? turns[0]?.session : undefined;
+      return at({ scope, session }).review(reason, notes, turns, proposed);
+    },
+  };
+}
 /** One owner-bound installation. Never send model credentials or the file system path down to workers. */
 export class Service {
   readonly dir: string;
@@ -38,16 +51,12 @@ export class Service {
   #controller?: AbortController;
   #switching = false;
   #error = "";
-  #fixture?: Intelligence;
-  constructor(dir: string, fixture?: Intelligence) {
+  readonly #provider: NativeProviders | Intelligence;
+  constructor(dir: string, provider: NativeProviders | Intelligence) {
     this.dir = dir;
     this.file = join(dir, "config.json");
-    this.#fixture = fixture;
-    if (!existsSync(this.file)) {
-      // A new installation works without API keys. Never change an owner's saved choice.
-      this.#settings.capture = !!fixture || !!(envKey("typesafe") && envKey("openrouter"));
-      return;
-    }
+    this.#provider = provider;
+    if (!existsSync(this.file)) return;
     try {
       const data = JSON.parse(readFileSync(this.file, "utf8"));
       if (typeof data.owner !== "string" || !data.owner) throw new Error();
@@ -66,8 +75,6 @@ export class Service {
     if (!isAbsolute(settings.vault) || !statSync(settings.vault).isDirectory())
       throw new Error("Choose an existing absolute vault path.");
     if (settings.zone) new Intl.DateTimeFormat("en", { timeZone: settings.zone });
-    if (settings.capture && !this.#fixture && (!envKey("typesafe") || !envKey("openrouter")))
-      throw new Error("Set TYPESAFE_API_KEY and OPENROUTER_API_KEY for automatic capture.");
   }
   private persist() {
     mkdirSync(this.dir, { recursive: true, mode: 0o700 });
@@ -87,7 +94,8 @@ export class Service {
       .update(JSON.stringify([this.#owner, root]))
       .digest("hex");
     this.#controller = new AbortController();
-    const models = this.#fixture ?? new Models(transport(envKey, fetch, this.#controller.signal));
+    const models =
+      "form" in this.#provider ? this.#provider : nativeModels(this.#provider, this.#controller.signal);
     this.#engine = new Engine(root, join(this.dir, id + ".sqlite"), cfg, models);
     this.#engine.start();
   }
@@ -104,6 +112,10 @@ export class Service {
   async control(owner: string, action: "load" | "save" | "rebuild" | "review", value: string) {
     if (this.#owner && owner !== this.#owner) throw new Error("Another owner manages this vault.");
     if (this.#switching) throw new Error("Memory settings are being saved.");
+    const ready = "form" in this.#provider || (await this.#provider.ready());
+    if (this.#switching || this.#stopping || (this.#owner && this.#owner !== owner))
+      throw new Error("Settings unavailable");
+    if (!this.#owner) this.#settings.capture = ready;
     if (action === "save") {
       const raw = JSON.parse(value);
       // Session controls may have changed since a settings panel was opened.
@@ -113,6 +125,10 @@ export class Service {
         temporary: this.#settings.temporary,
       });
       this.validate(cfg);
+      if (cfg.enabled && cfg.capture && !ready)
+        throw new Error(
+          "Automatic extraction requires one standard Global TypeSafe and OpenRouter sign-in in Pi Roam with Use access.",
+        );
       this.#switching = true;
       try {
         await this.stop();
@@ -139,7 +155,7 @@ export class Service {
       notes: this.#engine?.size,
       queue: this.#engine?.queue.stats(),
       error: this.#error,
-      ready: !!this.#fixture || !!(envKey("typesafe") && envKey("openrouter")),
+      ready,
     });
   }
   event(session: string, event: SessionEvent) {

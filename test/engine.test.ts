@@ -208,7 +208,7 @@ test("provider wire formats, routing, literal evidence and reasoning switches wi
       assert.deepEqual(JSON.parse(request.messages[1].content).literalSpans, ["Mia"]);
     return Response.json({ choices: [{ message: { content: JSON.stringify({ operations: [op] }) } }] });
   };
-  const m = new Models(transport(() => "test", send));
+  const m = new Models(transport(async () => "test", send));
   assert.deepEqual(await m.form(turn, []), [op]);
   await m.review("weekly", [], [turn]);
   assert.deepEqual(calls, [models.jev, models.luna, models.literal, models.deep, models.deep]);
@@ -299,19 +299,17 @@ test("supersession requires review and retains the previous validity interval", 
   assert.equal(notes.find((n) => n.id === proposal.target)?.validFrom, "2026-01-13");
 });
 
-test("fresh install without provider keys supports local memory and keeps saved settings", async (t) => {
+test("fresh install without Pi providers supports local memory and keeps saved settings", async (t) => {
   const dir = testDir(t);
   const store = join(dir, "service");
-  const names = ["TYPESAFE_API_KEY", "OPENROUTER_API_KEY"];
-  for (const key of names) {
-    const initial = process.env[key];
-    delete process.env[key];
-    t.after(() => {
-      if (initial === undefined) delete process.env[key];
-      else process.env[key] = initial;
-    });
-  }
-  const svc = new Service(store);
+  let ready = false;
+  const providers = {
+    ready: async () => ready,
+    authorize: async () => {
+      throw Error("unexpected authorization");
+    },
+  };
+  const svc = new Service(store, providers);
   t.after(() => svc.close());
   const { settings } = JSON.parse(await svc.control("owner", "load", ""));
   assert.equal(settings.enabled, false);
@@ -319,8 +317,28 @@ test("fresh install without provider keys supports local memory and keeps saved 
   const local = { ...settings, vault: dir, enabled: true };
   assert.ok(JSON.parse(await svc.control("owner", "save", JSON.stringify(local))).online);
   await svc.close();
-  for (const key of names) process.env[key] = "synthetic";
-  const restarted = new Service(store);
+  ready = true;
+  const restarted = new Service(store, providers);
   t.after(() => restarted.close());
   assert.equal(JSON.parse(await restarted.control("owner", "load", "")).settings.capture, false);
+});
+
+test("denied Pi authorization fails closed without disclosure or fallback", async () => {
+  const attempts: string[] = [];
+  let sent = false;
+  const m = new Models(
+    transport(
+      async (name) => {
+        attempts.push(name);
+        throw new Error("synthetic-private-provider-detail");
+      },
+      async () => {
+        sent = true;
+        return Response.json({});
+      },
+    ),
+  );
+  await assert.rejects(m.form(turn, []), { message: "Pi Roam provider authorization unavailable" });
+  assert.equal(sent, false);
+  assert.deepEqual(attempts, ["typesafe"]);
 });

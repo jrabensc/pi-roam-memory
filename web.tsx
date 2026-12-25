@@ -97,12 +97,11 @@ function Panel({ held, readOnly }: ThingSettingsProps<typeof Memory>) {
         Use a dedicated folder. Automatic extraction sends eligible conversations and relevant notes to
         TypeSafe and OpenRouter. Use /memory temporary before a private chat.
       </RowNote>
-      {!snap.ready && (
-        <RowNote>
-          No keys needed for local recall or journaling. Automatic extraction requires TYPESAFE_API_KEY
-          and OPENROUTER_API_KEY on the Pi server.
-        </RowNote>
-      )}
+      <RowNote>
+        {snap.ready
+          ? "Automatic extraction uses your TypeSafe and OpenRouter sign-ins from Pi Roam."
+          : "For automatic extraction, sign in to TypeSafe and OpenRouter in Pi Roam’s Global settings. Use one standard provider of each kind with Use access. Local recall and journaling need neither."}
+      </RowNote>
       <RowList>
         {(Object.keys(switches) as (keyof typeof switches)[]).map((key) => (
           <SwitchRow
