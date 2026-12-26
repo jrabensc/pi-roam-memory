@@ -255,3 +255,36 @@ test("unreadable graph vertices cannot seed or bridge automatic recall", (t) => 
   assert.deepEqual(search("bridge"), ["seed"]);
   assert.deepEqual(search(""), ["seed", "bridge", "end"]);
 });
+
+test("long queries retain late words, long identifiers and literal FTS semantics", (t) => {
+  const { index, ids } = setup(t);
+  const identifier = "x".repeat(130);
+  const pad = Array.from({ length: 80 }, (_, i) => `filler${i}`).join(" ");
+  index.refresh([note("target", { body: `Tangerine ${identifier}` }), note("other")]);
+  assert.deepEqual(ids(`${pad} Tangerine`), ["target"]);
+  assert.deepEqual(ids(`${pad.repeat(20)} \"column:(${identifier})*\"`), ["target"]);
+});
+
+test("every readable direct hit and neighbor can seed a hop; cycles do not repeat checks", (t) => {
+  const { index } = setup(t);
+  const direct = Array.from({ length: 15 }, (_, i) => note(`d${i}`, { body: "Coriander" }));
+  const neighbors = Array.from({ length: 30 }, (_, i) => note(`n${i.toString().padStart(2, "0")}`));
+  // Equal-length direct hits tie on id; link back from the neighbors to the last hit.
+  for (const row of neighbors) row.links = ["d9"];
+  const end = note("end", { links: ["n29"] });
+  const hidden = note("hidden", { links: ["d9", "unreachable"] });
+  index.refresh([...direct, ...neighbors, end, hidden, note("unreachable")]);
+  const checked = new Set<string>();
+  const results = index.find("global", "Coriander", undefined, {
+    readable(n) {
+      assert.ok(!checked.has(n.id));
+      checked.add(n.id);
+      return n.id !== hidden.id;
+    },
+  });
+  assert.deepEqual(
+    results.map((n) => n.id),
+    [...direct.map((n) => n.id).sort(), ...neighbors.map((n) => n.id), "end"],
+  );
+  assert.ok(!checked.has("unreachable"));
+});

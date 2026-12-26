@@ -46,7 +46,7 @@ function setup(t: TestContext, rows: Note[]) {
     const result = call(request);
     assert.ok("items" in result, JSON.stringify(result));
     assert.doesNotMatch(JSON.stringify(result), /vault-path|file-digest/);
-    return result as { items: Note[]; nextOffset: number | null };
+    return result as { items: (Note & { matchedAt?: string })[]; nextOffset: number | null };
   };
   return { index, hidden, call, page, scopes };
 }
@@ -64,23 +64,23 @@ test("recall deduplicates notes, normalized recent text and source journals; nev
     note("retired", { status: "archived" }),
     note("mistake", { status: "corrected" }),
   ];
-  const context = recallContext(rows, "", 1500);
+  const context = recallContext(rows, "", 1500, 1000);
   assert.deepEqual(
     context.split("\n").map((s) => JSON.parse(s).id),
     ["mint", "different fact", "another"],
   );
   assert.doesNotMatch(context, /file-digest|vault-path/);
-  assert.equal(recallContext([journal, fact], "Recent: MINT likes \n partial shade.", 500), "");
-  assert.equal(recallContext([journal], "Mint?", 500), "");
+  assert.equal(recallContext([journal, fact], "Recent: MINT likes \n partial shade.", 500, 1000), "");
+  assert.equal(recallContext([journal], "Mint?", 500, 1000), "");
 });
 
 test("budgeted recall emits complete valid JSON even for long, escaped and multibyte text", () => {
   const rows = [note("a", { body: '🙂雪\n"\\'.repeat(1000) }), note("b")];
-  for (const budget of [0, -1, 1, NaN, Infinity]) assert.equal(recallContext(rows, "", budget), "");
-  const context = recallContext(rows, "", 500);
+  for (const budget of [0, -1, 1, NaN, Infinity]) assert.equal(recallContext(rows, "", budget, 1000), "");
+  const context = recallContext(rows, "", 500, 1000);
   assert.ok(context.includes("🙂雪"));
   assert.ok(context.isWellFormed());
-  assert.ok(Buffer.byteLength(context) < 600);
+  assert.ok([...context].length <= 500);
   for (const line of context.split("\n")) {
     const record = JSON.parse(line);
     assert.equal(record.status, "active");
@@ -94,9 +94,14 @@ test("budgeted recall emits complete valid JSON even for long, escaped and multi
     zone: "Asia/Kolkata",
     lastConfirmedAt: at,
   });
-  const small = JSON.parse(recallContext([explicit], "", 100));
+  const small = JSON.parse(recallContext([explicit], "", 200, 1000));
   assert.equal(small.id, explicit.id);
   assert.equal(small.body, body);
+  assert.equal(JSON.parse(recallContext([explicit], "", 2000, 1000)).title, undefined);
+  const long = { ...explicit, body: body.repeat(100) };
+  const record = JSON.parse(recallContext([long], "", 2000, 1000));
+  assert.equal(record.title, undefined);
+  assert.ok(record.body.startsWith(body));
 });
 
 test("search pages match automatic retrieval order, scopes only narrow and hidden hits never count", (t) => {
@@ -223,7 +228,6 @@ test("malformed or ambiguous tool requests fail without echoing input", (t) => {
     { op: "read", id: "n", from: "2024-01-01" },
     { op: "read", id: "n", limit: 8193 },
     { ...search, query: "  " },
-    { ...search, query: "x".repeat(8193) },
     { ...search, scope: "project:a" },
     { ...search, from: "2024-02-30" },
     { ...search, to: "today" },
@@ -233,4 +237,153 @@ test("malformed or ambiguous tool requests fail without echoing input", (t) => {
     ...[-1, 1.5, 2 ** 54, "1", NaN].map((offset) => ({ ...search, offset })),
   ])
     assert.deepEqual(call(request), { error: "Invalid memory request" });
+});
+
+test("automatic excerpts prefer complete sentences, then words, never partial graphemes or words", () => {
+  const clip = (body: string, limit: number) => {
+    const line = recallContext([note("item", { body })], "", 2000, limit);
+    return line && JSON.parse(line).body;
+  };
+  assert.equal(clip("Lemons grow. Limes prefer sunshine.", 22), "Lemons grow.…");
+  assert.equal(clip("Lemons grow. More text.", 13), "Lemons grow.…");
+  assert.equal(clip("Several green apples", 15), "Several green…");
+  assert.equal(clip("Intercontinental", 8), "");
+  assert.equal(clip("🌿 grows", 2), "🌿…");
+  assert.equal(clip("e\u0301clair grows", 2), "");
+  assert.equal(clip("👩‍🌾 grows", 3), "");
+  assert.equal(clip("👩‍🌾 grows", 4), "👩‍🌾…");
+  assert.equal(clip("x", 1), "x");
+  assert.equal(clip("tea ".repeat(300), 1000), "tea ".repeat(250).trimEnd() + "…");
+  assert.equal(clip("tea ".repeat(300), 1200), "tea ".repeat(300));
+});
+
+test("automatic total includes metadata, JSON escaping, ellipses and line separators", () => {
+  const rows = [note('one"🙂', { body: '🙂\n\t"\\ '.repeat(30) }), note("two", { body: "Other words" })];
+  const full = recallContext(rows, "", 2000, 1000);
+  assert.equal(full.split("\n").length, 2);
+  assert.equal(recallContext(rows, "", [...full].length, 1000), full);
+  for (let limit = 1; limit <= [...full].length; limit++) {
+    const result = recallContext(rows, "", limit, 1000);
+    assert.ok([...result].length <= limit);
+    if (!result) continue;
+    for (const line of result.split("\n")) {
+      const record = JSON.parse(line);
+      assert.ok(record.body.isWellFormed());
+      assert.equal(record.revision, "v1");
+      assert.equal(record.status, "active");
+      assert.equal(record.certainty, "stated");
+    }
+  }
+  for (const bad of [0, -1, NaN, Infinity, 3.5]) assert.equal(recallContext(rows, "", 2000, bad), "");
+});
+
+test("dedupe uses the whole visible context and recognizes earlier truncated records by revision", () => {
+  const fact = note("mint", { body: 'Herb: "mint"\nNeeds some shade.' });
+  const prior = recallContext([fact], "", 2000, 15);
+  assert.match(JSON.parse(prior).body, /…$/);
+  const tail = "\n{malformed JSON}\n" + "other text ".repeat(2000);
+  const inject = (n: Note, visible: string) => recallContext([n], visible + tail, 2000, 1000);
+  assert.equal(inject(fact, fact.body.toUpperCase()), "");
+  assert.equal(inject(fact, `Clock\n${prior}`), "");
+  assert.equal(inject({ ...fact, id: "copy" }, inject(fact, "")), "");
+  const changed = { ...fact, revision: "v2", certainty: "uncertain" as const };
+  assert.equal(JSON.parse(inject(changed, prior)).certainty, "uncertain");
+  assert.equal(JSON.parse(inject(changed, inject(fact, ""))).revision, "v2");
+  assert.equal(JSON.parse(inject({ ...fact, body: "Edited by hand" }, prior)).body, "Edited by hand");
+});
+
+test("lazy automatic recall can pass many visible candidates and stop once a record fills the budget", (t) => {
+  const rows = Array.from({ length: 40 }, (_, i) => note(`f${100 + i}`, { body: `Rosemary ${100 + i}` }));
+  const { index, scopes } = setup(t, rows);
+  const visible = rows
+    .slice(0, 30)
+    .map((n) => n.body)
+    .join("\n");
+  const target = recallContext([rows[30]], "", 2000, 1000);
+  let checks = 0;
+  const matches = index.matches(scopes, "Rosemary", { readable: () => (++checks, true) });
+  assert.equal(recallContext(matches, visible, target.length, 1000), target);
+  assert.equal(checks, 31);
+  assert.equal(index.find(scopes, "Rosemary", 4).length, 4);
+});
+
+test("date-only timelines page through history and filter changes, confirmations, scope and visibility", (t) => {
+  const day = "2024-05-01";
+  const rows = [
+    note("old", { occurred: "2020-01-01", status: "superseded", validUntil: day }),
+    note("new", { validFrom: `${day}T11:00Z`, scope: "project:a" }),
+    note("confirmed", { lastConfirmedAt: `${day}T12:00Z` }),
+    note("quote", { evidence: [{ source: "turn", at: `${day}T13:00Z`, zone: "UTC", quote: "Exact" }] }),
+    note("mistake", { mentioned: `${day}T14:00Z`, status: "corrected" }),
+    note("hidden", { occurred: day }),
+    note("private", { occurred: day, scope: "project:aa" }),
+    note("outside"),
+  ];
+  const { page, hidden } = setup(t, rows);
+  hidden.add("hidden");
+  const range = { op: "timeline", from: day, to: day };
+  const first = page({ ...range, limit: 2 });
+  assert.deepEqual(
+    first.items.map((n) => n.id),
+    ["old", "new"],
+  );
+  assert.equal(first.items[0].matchedAt, day);
+  assert.equal(first.nextOffset, 2);
+  const last = page({ ...range, offset: first.nextOffset });
+  assert.deepEqual(
+    last.items.map((n) => n.id),
+    ["confirmed", "quote", "mistake"],
+  );
+  assert.equal(last.items[1].matchedAt, `${day}T13:00Z`);
+  assert.equal(last.nextOffset, null);
+  assert.deepEqual(
+    page({ ...range, scope: "project" }).items.map((n) => n.id),
+    ["new"],
+  );
+  assert.equal(page({ op: "timeline", from: day }).items.length, 6);
+  assert.equal(page({ op: "timeline", to: day }).items.length, 5);
+  assert.equal(page({ ...range, id: "old" }).items[0].status, "superseded");
+  assert.equal(page({ ...range, query: "mistake" }).items[0].status, "corrected");
+  assert.equal(page({ ...range, query: "quote", op: "search" }).items[0].id, "quote");
+});
+
+test("deliberate search pages cover late direct matches and all readable neighbors", (t) => {
+  const rows = Array.from({ length: 65 }, (_, i) => note(`d${100 + i}`, { body: "Lavender" }));
+  const peers = Array.from({ length: 70 }, (_, i) => note(`n${100 + i}`, { links: ["d164"] }));
+  const { page, hidden, index } = setup(t, [...rows, ...peers]);
+  hidden.add("n124");
+  index.put({ ...peers[25], revision: "stale" });
+  const request = { op: "search", query: "filler ".repeat(1500) + "Lavender", limit: 50 };
+  const first = page(request);
+  assert.equal(first.nextOffset, 50);
+  const second = page({ ...request, offset: first.nextOffset });
+  assert.equal(second.nextOffset, 100);
+  const last = page({ ...request, offset: second.nextOffset });
+  assert.equal(last.nextOffset, null);
+  const expected = peers.filter((n) => n.id !== "n124" && n.id !== "n125");
+  assert.deepEqual(
+    [...first.items, ...second.items, ...last.items].map((n) => n.id),
+    [...rows, ...expected].map((n) => n.id),
+  );
+  const related = page({ op: "related", id: "d164", offset: 50, limit: 50 });
+  assert.deepEqual(
+    related.items.map((n) => n.id),
+    expected.slice(50).map((n) => n.id),
+  );
+});
+
+test("long historical notes retain their full body and evidence through deliberate read pages", (t) => {
+  const row = note("t".repeat(520), {
+    status: "archived",
+    body: "🪴春".repeat(5000),
+    evidence: [{ source: "original", at, zone: "UTC", quote: "Evidence ".repeat(1000) }],
+  });
+  const { page } = setup(t, [row]);
+  const read = { op: "read", id: row.id, limit: 8192 };
+  const first = page(read);
+  assert.deepEqual(first.items[0].evidence, row.evidence);
+  assert.equal(first.nextOffset, 8192);
+  const last = page({ ...read, offset: first.nextOffset });
+  assert.equal(last.nextOffset, null);
+  assert.equal(first.items[0].body + last.items[0].body, row.body);
 });

@@ -93,15 +93,21 @@ test(
         assert.equal(first.items.length, 1);
         const pages = await script(`
         const timeline = await ${prefix}timeline({ query: 'telescope', from: '2000-01-01' });
+        const dayOnly = await ${prefix}timeline({ from: '2000-01-01', limit: 1 });
+        const next = await ${prefix}timeline({ from: '2000-01-01', limit: 1, offset: dayOnly.nextOffset });
         const { id, scope } = timeline.items[0];
         const other = await ${prefix}search({ query: 'telescope', scope: scope === 'global' ? 'project' : 'global' });
         const read = await ${prefix}read({ id, limit: 4 });
         const related = await ${prefix}related({ id });
-        return { timeline, read, related, other };
+        return { timeline, read, related, other, dayOnly, next };
       `);
         assert.equal(pages.timeline.items.length, 2);
         assert.equal(pages.timeline.nextOffset, null);
         assert.deepEqual(pages.other.items, []);
+        assert.equal(pages.dayOnly.nextOffset, 1);
+        assert.equal(pages.next.nextOffset, null);
+        assert.deepEqual([...pages.dayOnly.items, ...pages.next.items], pages.timeline.items);
+        assert.equal(pages.dayOnly.items[0].matchedAt, pages.dayOnly.items[0].mentioned);
         assert.equal(pages.read.items[0].body, "Clif");
         assert.equal(pages.read.nextOffset, 4);
         assert.equal(pages.read.items[0].section, "Inbox");

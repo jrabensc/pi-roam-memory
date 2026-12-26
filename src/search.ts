@@ -121,13 +121,8 @@ const stop = new Set(
 );
 function matchQuery(query: string): string | undefined {
   const tokens = query.match(/\d{4}-\d\d-\d\d|[\p{L}\p{N}]+/gu) ?? [];
-  const words = new Set(tokens.filter((word) => !stop.has(word) && word.length <= 128));
-  return (
-    [...words]
-      .slice(0, 48)
-      .map((word) => `"${word}"`)
-      .join(" OR ") || undefined
-  );
+  const words = new Set(tokens.filter((word) => !stop.has(word)));
+  return [...words].map((word) => `"${word}"`).join(" OR ") || undefined;
 }
 
 type FindOptions = {
@@ -177,10 +172,10 @@ export class MemoryIndex implements Search {
       unindex: db.prepare("DELETE FROM pm_fts WHERE rowid=?"),
       unlink: db.prepare("DELETE FROM pm_refs WHERE owner=?"),
       exact: db.prepare(`
-        SELECT n.note FROM pm_refs a JOIN pm_search n ON n.key=a.owner
+        SELECT n.id, n.note FROM pm_refs a JOIN pm_search n ON n.key=a.owner
         WHERE a.term=$text AND a.side='name' AND ${visible} ${order("")}`),
       search: db.prepare(`
-        SELECT n.note FROM pm_fts JOIN pm_search n ON n.key=pm_fts.rowid
+        SELECT n.id, n.note FROM pm_fts JOIN pm_search n ON n.key=pm_fts.rowid
         WHERE pm_fts MATCH $match AND ${visible} ${order("bm25(pm_fts),")}`),
       // Follow names, backlinks, durable identities and revision pointers. No
       // edges between notes merely mentioning the same name. Never cross scopes.
@@ -193,7 +188,7 @@ export class MemoryIndex implements Search {
                (a.side IN ('name','id') AND b.side='link') OR
                (a.side='link' AND b.side IN ('name','id')) OR
                (a.side='id' AND b.side='previous') OR (a.side='previous' AND b.side='id'))
-        ORDER BY n.id LIMIT ?`),
+        ORDER BY n.id`),
     };
   }
 
@@ -258,13 +253,24 @@ export class MemoryIndex implements Search {
 
   related(note: Note, history = true, past = true): Note[] {
     return this.sql.neighbors
-      .all(note.id, note.scope, +past, +history, history ? -1 : 24)
+      .all(note.id, note.scope, +past, +history)
       .map((row) => JSON.parse(String(row.note)));
   }
 
-  find(scope: Scope | Scope[], query: string, limit = 10, options: FindOptions = {}): Note[] {
-    const text = normalize(query.slice(0, 8192));
-    if (!text || !Number.isSafeInteger(limit) || limit < 1) return [];
+  find(scope: Scope | Scope[], query: string, limit?: number, options: FindOptions = {}): Note[] {
+    if (limit !== undefined && (!Number.isSafeInteger(limit) || limit < 1)) return [];
+    const hits: Note[] = [];
+    for (const note of this.matches(scope, query, options)) {
+      hits.push(note);
+      if (hits.length === limit) break;
+    }
+    return hits;
+  }
+
+  /** Consume only as far as needed for a page or the automatic context budget. */
+  *matches(scope: Scope | Scope[], query: string, options: FindOptions = {}): Generator<Note> {
+    const text = normalize(query);
+    if (!text) return;
     const match = matchQuery(text);
     const date = text.match(/\b\d{4}-\d\d-\d\d\b/)?.[0];
     const past =
@@ -281,34 +287,30 @@ export class MemoryIndex implements Search {
       $asOf: date ?? new Date().toISOString().slice(0, 10),
     };
     const seen = new Set<string>();
-    const hits: Note[] = [];
-    const add = (note: Note) => {
-      if (seen.has(note.id)) return;
-      seen.add(note.id);
-      if (!options.readable || options.readable(note)) hits.push(note);
-    };
-    for (const row of this.sql.exact.iterate({ ...params, $text: text })) {
-      add(JSON.parse(String(row.note)));
-      if (hits.length >= limit) return hits;
-    }
-    if (match) {
-      for (const row of this.sql.search.iterate({ ...params, $match: match })) {
-        add(JSON.parse(String(row.note)));
-        if (hits.length >= limit) return hits;
+    const frontier: { id: string; scope: string }[] = [];
+    function* accept(rows: Iterable<Record<string, unknown>>): Generator<Note> {
+      for (const row of rows) {
+        const id = String(row.id);
+        if (seen.has(id)) continue;
+        seen.add(id);
+        const note: Note = JSON.parse(String(row.note));
+        if (options.readable && !options.readable(note)) continue;
+        frontier.push({ id, scope: note.scope });
+        yield note;
       }
     }
-    // Direct matches precede graph matches. Only readable hits can seed a hop.
-    let frontier = hits.slice(0, 12);
+    yield* accept(this.sql.exact.iterate({ ...params, $text: text }));
+    if (match) yield* accept(this.sql.search.iterate({ ...params, $match: match }));
+
+    // Direct matches first, then both graph hops in breadth-first order. Only
+    // readable vertices seed the next hop; each id is considered at most once.
+    let cursor = 0;
     for (let hop = 0; hop < 2; hop++) {
-      const before = hits.length;
-      for (const note of frontier) {
-        for (const neighbor of this.related(note, history, past)) {
-          add(neighbor);
-          if (hits.length >= limit) return hits;
-        }
+      const end = frontier.length;
+      while (cursor < end) {
+        const root = frontier[cursor++];
+        yield* accept(this.sql.neighbors.iterate(root.id, root.scope, +past, +history));
       }
-      frontier = hits.slice(before, before + 12);
     }
-    return hits;
   }
 }

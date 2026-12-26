@@ -31,7 +31,7 @@ try {
         user: `What about my telescope and planet ${i % 20}?`,
       };
       const start = performance.now();
-      const text = [e.clock(t, ""), e.context(t, "", t.user, t.user, e.cfg.recallBudget)].join("\n");
+      const text = [e.clock(t, ""), e.context(t, "", t.user)].join("\n");
       const ms = performance.now() - start;
       assert.match(text, /Telescope log/);
       if (i >= 10) times.push(ms);

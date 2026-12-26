@@ -35,6 +35,12 @@ const switches = {
   daily: "Daily consolidation",
   weekly: "Weekly relationship review",
 };
+const recallFields = [
+  ["recallTimeoutSeconds", "Jev timeout (seconds)", 0.001, 2147483647 / 1000, "any"],
+  ["recallConfidencePercent", "Minimum probability that memory helps (%)", 0, 100, "any"],
+  ["recallNoteChars", "Characters per memory", 1, Number.MAX_SAFE_INTEGER, 1],
+  ["recallTotalChars", "Total characters per automatic recall", 1, Number.MAX_SAFE_INTEGER, 1],
+] as const;
 const field = {
   padding: "8px",
   border: "1px solid color-mix(in srgb,currentColor 22%, transparent)",
@@ -76,6 +82,12 @@ function Panel({ held, readOnly }: ThingSettingsProps<typeof Memory>) {
       </>
     );
   const disabled = readOnly || action.pending;
+  const invalid = recallFields.some(([key, , min, max, step]) => {
+    const value = draft[key];
+    return (
+      !Number.isFinite(value) || value < min || value > max || (step === 1 && !Number.isSafeInteger(value))
+    );
+  });
   return (
     <div style={{ display: "grid", gap: 12 }}>
       <RowHeading>Obsidian vault</RowHeading>
@@ -107,8 +119,9 @@ function Panel({ held, readOnly }: ThingSettingsProps<typeof Memory>) {
           : "For automatic extraction, sign in to TypeSafe and OpenRouter in Pi Roam’s Global settings. Use one standard provider of each kind with Use access. Memory tools, /recall and journaling need neither."}
       </RowNote>
       <RowNote>
-        Selective recall sends the current message and up to two recent journaled user messages to TypeSafe
-        before a reply. The tools read locally, but their results go to your chat model.
+        Selective recall sends your current message and up to five previous messages from this conversation to
+        TypeSafe, even with journaling off. Recalled notes and tool results go to your chat model and can
+        remain in conversation history.
       </RowNote>
       <RowList>
         {(Object.keys(switches) as (keyof typeof switches)[]).map((key) => (
@@ -120,26 +133,41 @@ function Panel({ held, readOnly }: ThingSettingsProps<typeof Memory>) {
           />
         ))}
       </RowList>
-      {draft.autoRecall && (
-        <label style={{ display: "grid", gap: 4 }}>
-          Automatic recall budget · about {draft.recallBudget} tokens
-          <input
-            type="range"
-            min={100}
-            max={2000}
-            step={100}
-            value={draft.recallBudget}
-            disabled={disabled}
-            onChange={(e) => setDraft({ ...draft, recallBudget: Number(e.target.value) })}
-          />
-        </label>
+      {(draft.autoRecall || invalid) && (
+        <>
+          <RowHeading>Automatic recall</RowHeading>
+          {recallFields.map(([key, label, min, max, step]) => (
+            <label key={key} style={{ display: "grid", gap: 4 }}>
+              {label}
+              <input
+                type="number"
+                min={min}
+                max={max}
+                step={step}
+                style={field}
+                disabled={disabled}
+                value={Number.isFinite(draft[key]) ? draft[key] : ""}
+                onChange={(e) => setDraft({ ...draft, [key]: e.currentTarget.valueAsNumber })}
+              />
+            </label>
+          ))}
+          {invalid && (
+            <RowNote>
+              Enter a positive timeout (at least 0.001 seconds), a percentage from 0 to 100 and positive whole
+              character counts.
+            </RowNote>
+          )}
+          <RowNote>
+            The total includes note details such as dates and IDs. These limits do not apply to tool searches.
+          </RowNote>
+        </>
       )}
       <RowNote>
         In a project, use /memory project, /memory combined or /memory off. In this chat, /memory resume ends
         temporary mode.
       </RowNote>
       <div>
-        <button style={field} disabled={disabled} onClick={() => invoke("save")}>
+        <button style={field} disabled={disabled || invalid} onClick={() => invoke("save")}>
           Save settings
         </button>
       </div>

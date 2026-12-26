@@ -1,6 +1,6 @@
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, readFileSync } from "node:fs";
+import { mkdtempSync, rmSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { Service, type SessionEvent } from "../src/service.ts";
@@ -26,7 +26,7 @@ async function setup(
   reply: () => Promise<Response> = async () => decision(1),
 ) {
   const dir = mkdtempSync(join(tmpdir(), "pi-selective-"));
-  const calls: { user: string; recent: string }[] = [];
+  const calls: { user: string; recent: string[] }[] = [];
   t.mock.method(globalThis, "fetch", async (_url: unknown, init?: RequestInit) => {
     const { state } = JSON.parse(String(init?.body));
     calls.push(state);
@@ -65,7 +65,7 @@ async function setup(
 test("only a high-confidence decision injects new notes, once per input, with no request history sent", async (t) => {
   let probability = 0.2;
   const { service, calls, invoke, read } = await setup(t, {}, async () => decision(probability));
-  const search = t.mock.method(MemoryIndex.prototype, "find");
+  const search = t.mock.method(MemoryIndex.prototype, "matches");
   const no = await invoke();
   assert.equal(search.mock.callCount(), 0);
   assert.match(no, /Current time:/);
@@ -78,9 +78,11 @@ test("only a high-confidence decision injects new notes, once per input, with no
   const responses = await Promise.all([invoke(event), invoke(event)]);
   for (const answer of responses) assert.match(answer, /blue cabinet/);
   assert.equal(calls.length, 2);
-  assert.deepEqual(calls[1], { user: request.user, recent: "" });
-  assert.doesNotMatch(await invoke({ ...event, visible: note }), /cabinet/);
+  assert.deepEqual(calls[1], { user: request.user, recent: [] });
+  assert.doesNotMatch(await invoke({ ...event, skipGate: true }), /cabinet/);
   assert.equal(calls.length, 2);
+  assert.doesNotMatch(await invoke({ source: "1:5", visible: note }), /cabinet/);
+  assert.equal(calls.length, 3);
   const status = JSON.parse(await service.control("owner", "load", ""));
   assert.equal(status.lastRecall, "No new matches");
   assert.doesNotMatch(JSON.stringify(status), /cabinet|telescope|Sensitive|test-only/);
@@ -102,8 +104,8 @@ test("no classifier or tool in excluded sessions, or after project isolation", a
   assert.equal(await read(), "");
   assert.equal(calls.length, 0);
 });
-test("disabled auto-recall and tools do not disable local commands, and old config never opts in", async (t) => {
-  assert.equal(options.parse({ enabled: true }).autoRecall, false);
+test("disabled auto-recall and tools do not disable local commands", async (t) => {
+  assert.equal(options.parse({ enabled: true }).autoRecall, true);
   const { invoke, calls, read } = await setup(t, { autoRecall: false, memoryTools: false, temporal: false });
   assert.equal(await invoke(), "");
   assert.equal(await read(), "");
@@ -145,4 +147,83 @@ test("loss of session access while Jev runs prevents injection", async (t) => {
   allowed = false;
   finish.resolve(decision(1));
   assert.equal(await pending, "");
+});
+
+test("defaults and migration preserve saved choices and do not reinterpret token counts", async (t) => {
+  const cfg = options.parse({});
+  assert.equal(cfg.autoRecall, true);
+  assert.equal(cfg.recallTotalChars, 2000);
+  assert.equal(cfg.recallNoteChars, 1000);
+  assert.equal(cfg.recallTimeoutSeconds, 5);
+  assert.equal(cfg.recallConfidencePercent, 80);
+  for (const bad of [
+    { recallTotalChars: 0 },
+    { recallNoteChars: 1.1 },
+    { recallTimeoutSeconds: -2 },
+    { recallConfidencePercent: 101 },
+  ])
+    assert.equal(options.safeParse(bad).success, false);
+  const { service, cfg: old } = await setup(t, {
+    autoRecall: false,
+    memoryTools: false,
+    recallBudget: 375,
+    zone: "Asia/Kolkata",
+  });
+  await service.close();
+  writeFileSync(service.file, JSON.stringify({ owner: "owner", settings: old }));
+  const restarted = new Service(service.dir, {
+    ready: async () => false,
+    authorize: async () => {
+      throw Error();
+    },
+  });
+  t.after(() => restarted.close());
+  const settings = JSON.parse(await restarted.control("owner", "load", "")).settings;
+  assert.equal(settings.autoRecall, false);
+  assert.equal(settings.memoryTools, false);
+  assert.equal(settings.zone, "Asia/Kolkata");
+  assert.equal(settings.recallTotalChars, 2000);
+  assert.equal(settings.recallNoteChars, 1000);
+  assert.ok(!("recallBudget" in settings));
+  assert.match(await restarted.event("s", { ...request, user: "/recall telescope" }), /cabinet/);
+});
+
+test("saved threshold and character controls apply immediately without restricting deliberate reads", async (t) => {
+  const { service, cfg, invoke, read } = await setup(t, {}, async () => decision(0.8));
+  const event = { structured: true };
+  const first = JSON.parse(await invoke(event));
+  assert.match(first.timing, /Current time/);
+  assert.doesNotMatch(first.memory, /Current time/);
+  assert.match(first.memory, /cabinet/);
+  const save = async (patch: object) =>
+    JSON.parse(await service.control("owner", "save", JSON.stringify({ ...cfg, ...patch }))).settings;
+  await save({ recallConfidencePercent: 81 });
+  assert.equal(JSON.parse(await invoke({ ...event, source: "1:3" })).memory, "");
+  const custom = await save({
+    recallConfidencePercent: 75,
+    recallTotalChars: 1,
+    recallNoteChars: 1,
+    recallTimeoutSeconds: 7.5,
+  });
+  assert.equal(custom.recallTimeoutSeconds, 7.5);
+  assert.equal(JSON.parse(await invoke({ ...event, source: "1:4" })).memory, "");
+  assert.match(await read(), /blue cabinet/);
+  assert.match(await invoke({ user: "/recall telescope", source: "1:5" }), /blue cabinet/);
+});
+
+test("only Pi user messages with matching clock entries reach Jev, even without journals", async (t) => {
+  const { invoke, calls } = await setup(t);
+  const prior = Array.from({ length: 6 }, (_, n) => ({
+    source: "msg:" + n,
+    user: "P" + n + " x".repeat(450),
+  }));
+  for (const message of prior) await invoke(message);
+  await invoke({ user: "/memory temporary" });
+  await invoke({ user: "Off record", source: "excluded" });
+  await invoke({ user: "/memory resume" });
+  await invoke({
+    recent: [...prior, { source: "excluded", user: "Off record" }],
+    visible: "Assistant-only material",
+  });
+  assert.deepEqual(calls.at(-1), { user: request.user, recent: prior.slice(1).map((m) => m.user) });
 });

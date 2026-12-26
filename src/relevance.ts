@@ -1,11 +1,10 @@
 import { z } from "zod";
-import { transport, type NativeProviders } from "./transport.ts";
+import type { Settings } from "./config.ts";
+import { JevContextOverflow, transport, type NativeProviders } from "./transport.ts";
 import type { Turn } from "./types.ts";
 
 type Decision = "yes" | "no" | "timeout" | "unavailable";
-const budgetMs = 250;
-const cacheSize = 128;
-const threshold = 0.9;
+type RecallSettings = Pick<Settings, "recallTimeoutSeconds" | "recallConfidencePercent">;
 const questions = {
   relevant: {
     type: "bool",
@@ -23,64 +22,79 @@ const answer = z.object({ type: z.literal("bool"), probability: z.number().min(0
 export class RelevanceGate {
   readonly #providers: NativeProviders;
   readonly #signal: AbortSignal;
-  readonly #cache = new Map<string, Promise<Decision>>();
+  readonly #budgetMs: number;
+  readonly #threshold: number;
+  readonly #inFlight = new Map<string, Promise<Decision>>();
   #generation = new AbortController();
 
-  constructor(providers: NativeProviders, signal: AbortSignal) {
+  constructor(providers: NativeProviders, signal: AbortSignal, cfg: RecallSettings) {
     this.#providers = providers;
     this.#signal = signal;
+    this.#budgetMs = cfg.recallTimeoutSeconds * 1000;
+    this.#threshold = cfg.recallConfidencePercent / 100;
   }
 
   clear(): void {
-    this.#cache.clear();
+    this.#inFlight.clear();
     this.#generation.abort();
     this.#generation = new AbortController();
   }
 
-  async check(turn: Turn, recent: string): Promise<Decision> {
+  async check(turn: Turn, recent: string[]): Promise<Decision> {
     if (this.#signal.aborted) return "unavailable";
-    // Request hooks can repeat for one input. Cache even skips, without retaining conversation text.
+    // The worker owns completed decisions. Only coalesce simultaneous checks here.
     const key = JSON.stringify([turn.scope, turn.session, turn.id]);
-    const cached = this.#cache.get(key);
-    if (cached) return cached;
-    const decision = this.#decide(turn, recent);
-    if (this.#cache.size >= cacheSize) this.#cache.delete(this.#cache.keys().next().value!);
-    this.#cache.set(key, decision);
-    return decision;
+    const pending = this.#inFlight.get(key);
+    if (pending) return pending;
+    const decision = this.#decide(turn, recent.slice(-5));
+    this.#inFlight.set(key, decision);
+    try {
+      return await decision;
+    } finally {
+      if (this.#inFlight.get(key) === decision) this.#inFlight.delete(key);
+    }
   }
 
-  async #decide({ scope, session, user }: Turn, recent: string): Promise<Decision> {
-    const deadline = performance.now() + budgetMs;
+  async #decide({ scope, session, user }: Turn, recent: string[]): Promise<Decision> {
+    const deadline = performance.now() + this.#budgetMs;
     const timeout = new AbortController();
-    const timer = setTimeout(() => timeout.abort(), budgetMs);
+    const timer = setTimeout(() => timeout.abort(), this.#budgetMs);
+    const expired = () => timeout.signal.aborted || performance.now() >= deadline;
     const signal = AbortSignal.any([this.#signal, this.#generation.signal, timeout.signal]);
-    // Authorization and fetch share the same deadline, even if either ignores cancellation.
+    // Authorization and every attempt share one deadline, even if an operation ignores cancellation.
     const stopped = Promise.withResolvers<void>();
     const stop = () => stopped.resolve();
     signal.addEventListener("abort", stop, { once: true });
-    let answers;
     try {
       const io = transport(
-        async (name, budget) => {
-          const token = await this.#providers.authorize(name, { scope, session }, budget);
-          // A busy event loop may resume authorization before running the expired timer.
-          if (performance.now() >= deadline) timeout.abort();
-          return token;
+        (name, budget) => this.#providers.authorize(name, { scope, session }, budget),
+        (...args) => {
+          // Authorization or serialization may finish before the expired timer gets to run.
+          if (expired()) timeout.abort();
+          signal.throwIfAborted();
+          return fetch(...args);
         },
-        fetch,
         signal,
+        "recall",
       );
-      answers = await Promise.race([io.decide("jev", { user, recent }, questions), stopped.promise]);
-    } catch {
-      return timeout.signal.aborted ? "timeout" : "unavailable";
+      while (!signal.aborted && !expired()) {
+        let answers;
+        try {
+          answers = await Promise.race([io.decide("jev", { user, recent }, questions), stopped.promise]);
+        } catch (error) {
+          if (!(error instanceof JevContextOverflow) || !recent.length) break;
+          recent.shift(); // Only Jev can tell whether the whole question fits.
+          continue;
+        }
+        if (!answers || signal.aborted || expired()) break;
+        const result = answer.safeParse(answers.relevant);
+        if (!result.success) return "unavailable";
+        return result.data.probability >= this.#threshold ? "yes" : "no";
+      }
+      return expired() ? "timeout" : "unavailable";
     } finally {
       clearTimeout(timer);
       signal.removeEventListener("abort", stop);
     }
-    if (timeout.signal.aborted || performance.now() >= deadline) return "timeout";
-    if (signal.aborted || !answers) return "unavailable";
-    const result = answer.safeParse(answers.relevant);
-    if (!result.success) return "unavailable";
-    return result.data.probability >= threshold ? "yes" : "no";
   }
 }

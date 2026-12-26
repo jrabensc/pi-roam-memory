@@ -9,7 +9,8 @@ import {
   statSync,
 } from "node:fs";
 import { join, isAbsolute } from "node:path";
-import { Engine, commandOf } from "./engine.ts";
+import { Engine } from "./engine.ts";
+import { commandOf } from "./commands.ts";
 import { options, scopes, type Settings } from "./config.ts";
 import { transport, type NativeProviders, type RequestScope } from "./transport.ts";
 import { RelevanceGate } from "./relevance.ts";
@@ -19,6 +20,9 @@ import type { Turn, Intelligence } from "./types.ts";
 export interface SessionEvent {
   kind: "recall" | "capture" | "compact" | "tool";
   visible?: string;
+  recent?: readonly { source: string; user: string }[];
+  structured?: boolean;
+  skipGate?: boolean;
   person: string;
   project: string;
   source: string;
@@ -108,7 +112,7 @@ export class Service {
       "form" in this.#provider ? this.#provider : nativeModels(this.#provider, this.#controller.signal);
     this.#engine = new Engine(root, join(this.dir, id + ".sqlite"), cfg, models);
     if (cfg.autoRecall && "authorize" in this.#provider)
-      this.#gate = new RelevanceGate(this.#provider, this.#controller.signal);
+      this.#gate = new RelevanceGate(this.#provider, this.#controller.signal, cfg);
     this.#engine.start();
   }
   private async stop() {
@@ -135,6 +139,8 @@ export class Service {
       const raw = JSON.parse(value);
       // Session controls may have changed since a settings panel was opened.
       const cfg = options.parse({
+        // An older control panel doesn't know the new fields. Don't reset them.
+        ...this.#settings,
         ...raw,
         projects: this.#settings.projects,
         temporary: this.#settings.temporary,
@@ -179,6 +185,9 @@ export class Service {
     const engine = this.#engine,
       cfg = this.#settings;
     if (!engine || !this.#owner || event.person !== this.#owner || !this.online || !authorized()) return "";
+    // Older workers accept plain text. Only the memory part belongs in history.
+    const reply = (timing: string, memory = "") =>
+      event.structured ? JSON.stringify({ timing, memory }) : [timing, memory].filter(Boolean).join("\n");
     const p = event.project;
     const cmd = event.kind === "recall" ? commandOf(event.user) : null;
     if (cmd?.[1].toLowerCase() === "memory") {
@@ -197,10 +206,12 @@ export class Service {
           engine.queue.cancel("project:" + p);
         }
       } else
-        return "Use /memory temporary or /memory resume. In a project: /memory combined, /memory project or /memory off.";
+        return reply(
+          "Use /memory temporary or /memory resume. In a project: /memory combined, /memory project or /memory off.",
+        );
       this.clearGate();
       this.persist();
-      return `Memory setting applied: ${mode}.`;
+      return reply(`Memory setting applied: ${mode}.`);
     }
     const scope = scopes(cfg, session, p)[0];
     if (!scope) return "";
@@ -215,7 +226,7 @@ export class Service {
       assistant: event.answer,
     };
     if (event.kind === "tool") {
-      if (!cfg.memoryTools || event.user.length > 8192) return "";
+      if (!cfg.memoryTools) return "";
       try {
         return JSON.stringify(engine.tool(t, p, JSON.parse(event.user)));
       } catch {
@@ -225,13 +236,21 @@ export class Service {
     if (event.kind === "recall") {
       if (cmd) {
         if (["forget", "correct"].includes(cmd[1].toLowerCase())) this.clearGate();
-        return engine.command(t, p);
+        if (cmd[1].toLowerCase() === "recall") {
+          if (event.skipGate) return reply(engine.clock(t, p));
+          const memory = engine.explicit(t, p, cmd[2] ?? "");
+          const timing = engine.clock(t, p);
+          return memory
+            ? reply(timing, memory)
+            : reply([timing, "No matching memories."].filter(Boolean).join("\n"));
+        }
+        return reply(engine.command(t, p));
       }
       const timing = engine.clock(t, p);
-      if (!cfg.autoRecall || !this.#gate || !engine.canRecall(t, p)) return timing;
+      if (event.skipGate || !cfg.autoRecall || !this.#gate || !engine.canRecall(t, p)) return reply(timing);
       const gate = this.#gate;
       const generation = this.#generation;
-      const decision = await gate.check(t, engine.recent(t, p));
+      const decision = await gate.check(t, engine.recent(t, p, event.recent ?? []));
       // Never return the result of an outstanding request after a privacy change.
       if (
         this.#engine !== engine ||
@@ -245,11 +264,11 @@ export class Service {
       if (decision !== "yes") {
         this.#lastRecall =
           decision === "no" ? "Skipped" : decision === "timeout" ? "Timed out" : "Jev unavailable";
-        return timing;
+        return reply(timing);
       }
-      const context = engine.context(t, p, t.user, event.visible ?? "", cfg.recallBudget);
+      const context = engine.context(t, p, event.visible ?? "");
       this.#lastRecall = context ? "Included memories" : "No new matches";
-      return [timing, context].filter(Boolean).join("\n");
+      return reply(timing, context);
     }
     if (event.kind === "compact") engine.compact(scope, session, t.id, event.ids.map(source));
     else engine.capture(t);

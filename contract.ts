@@ -1,4 +1,4 @@
-import { opt, method, obj, oneOf, str, viewer, arr } from "@earendil-works/pi-roam/v1";
+import { bool, opt, method, obj, oneOf, str, viewer, arr } from "@earendil-works/pi-roam/v1";
 import { memoryPlugin as memory } from "./plugin.ts";
 export { memory };
 export const messages = memory.messages({
@@ -38,13 +38,27 @@ export const MemoryV1 = memory.thing("memory", {
   },
 });
 // Workers already running during a rolling plugin update can keep their original binding.
-export const Memory = MemoryV1.evolve((e) =>
+export const MemoryV2 = MemoryV1.evolve((e) =>
   e.args(
     "event",
     obj({
       kind: oneOf("recall", "capture", "compact", "tool"),
       ...fields,
       visible: opt(str({ max: 16000 })),
+    }),
+  ),
+);
+// The worker separates durable note text from transient clock and command feedback.
+export const Memory = MemoryV2.evolve((e) =>
+  e.args(
+    "event",
+    obj({
+      kind: oneOf("recall", "capture", "compact", "tool"),
+      ...fields,
+      visible: opt(str()),
+      recent: opt(arr(obj({ source: str(), user: str() }))),
+      structured: opt(bool()),
+      skipGate: opt(bool()),
     }),
   ),
 );

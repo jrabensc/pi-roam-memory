@@ -2,6 +2,7 @@ import { DatabaseSync } from "node:sqlite";
 import { randomUUID } from "node:crypto";
 import { v7 } from "uuid";
 import { DateTime } from "luxon";
+import { commandOf } from "./commands.ts";
 import { type Settings, scopes } from "./config.ts";
 import { type Note, type Turn, type Intelligence, type Operation, type Job, operation } from "./types.ts";
 import { Vault } from "./vault.ts";
@@ -13,8 +14,6 @@ const distinct = (items: string[]) => [...new Set(items)];
 const now = () => new Date().toISOString();
 const sourceKey = (t: Turn) => `turn:${t.id}`;
 const split = "\n\n### Assistant\n\n";
-const commands = /^\/(remember|recall|forget|correct|memory)(?:\s+([\s\S]*))?$/i;
-export const commandOf = (s: string) => s.trim().match(commands);
 export function makeNote(t: Turn, title: string, body: string, kind: string, section: string): Note {
   const stamp = now();
   return {
@@ -215,12 +214,19 @@ export class Engine {
       .filter((n) => this.readable(n))
       .reverse();
   }
-  /** Only messages that passed retention and current privacy checks, never raw request history. */
-  recent(t: Turn, project: string) {
-    if (!this.cfg.journal || !this.eligible(t, project).length) return "";
-    return this.recentJournals(this.selection(t.scope), t, 2)
-      .map((n) => fromJournal(n, this.zone).user.slice(0, 400))
-      .join("\n");
+  /** Content comes from Pi, never the vault. A clock row proves this session
+   * and scope admitted the turn. Temporary and shared turns have no row. */
+  recent(t: Turn, project: string, previous: readonly { source: string; user: string }[]) {
+    if (!previous.length || !this.eligible(t, project).length) return [];
+    const prior = this.db.prepare("SELECT 1 FROM pm_clock WHERE source=? AND scope=? AND at<=?");
+    const recent: string[] = [];
+    for (let i = previous.length - 1; i >= 0 && recent.length < 5; i--) {
+      const { source, user } = previous[i];
+      const id = t.session + ":" + source;
+      if (id !== t.id && !commandOf(user) && prior.get(id, t.scope, t.at) && !this.blocked(id))
+        recent.push(user);
+    }
+    return recent.reverse();
   }
   canRecall(t: Turn, project: string) {
     const allowed = this.eligible(t, project);
@@ -230,15 +236,26 @@ export class Engine {
       [...this.#notes.values()].some((n) => allowed.includes(n.scope) && n.status === "active")
     );
   }
-  context(t: Turn, project: string, query: string, visible: string, budget: number) {
+  context(t: Turn, project: string, visible: string) {
     const allowed = this.eligible(t, project);
     if (!allowed.length) return "";
-    const found = this.index.find(allowed, query.slice(0, 2000), 12, { readable: (n) => this.readable(n) });
-    return recallContext(found, visible, budget);
+    const matches = this.index.matches(allowed, t.user, { readable: (n) => this.readable(n) });
+    return recallContext(matches, visible, this.cfg.recallTotalChars, this.cfg.recallNoteChars);
   }
-  /** Explicit /recall is local and independent of the proactive budget and classifier. */
+  /** /recall uses the deliberate search path, not the automatic excerpt limits.
+   * The returned page carries note IDs and a continuation for the native tools. */
+  explicit(t: Turn, project: string, query: string) {
+    const allowed = this.eligible(t, project);
+    if (!allowed.length || !query.trim()) return "";
+    const result = queryMemory({ op: "search", query }, allowed, this.index, this.#notes, (n) =>
+      this.readable(n),
+    );
+    return "items" in result && Array.isArray(result.items) && result.items.length
+      ? JSON.stringify(result)
+      : "";
+  }
   recall(t: Turn, project: string, query = t.user) {
-    return [this.clock(t, project), this.context(t, project, query, "", 2000)].filter(Boolean).join("\n");
+    return [this.clock(t, project), this.explicit(t, project, query)].filter(Boolean).join("\n");
   }
   tool(t: Turn, project: string, request: unknown) {
     const allowed = this.eligible(t, project);
@@ -290,7 +307,7 @@ export class Engine {
     const verb = cmd[1].toLowerCase(),
       arg = cmd[2]?.trim() ?? "";
     if (verb === "recall") {
-      const context = this.context(t, project, arg, "", 2000);
+      const context = this.explicit(t, project, arg);
       return [this.clock(t, project), context || "No matching memories."].filter(Boolean).join("\n");
     }
     if (this.blocked(t.id)) return "This source has been forgotten.";

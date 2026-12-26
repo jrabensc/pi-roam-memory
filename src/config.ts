@@ -9,9 +9,17 @@ export const options = z.object({
   zone: z.string().default(""),
   capture: z.boolean().default(true),
   journal: z.boolean().default(true),
-  autoRecall: z.boolean().default(false),
+  autoRecall: z.boolean().default(true),
   memoryTools: z.boolean().default(true),
-  recallBudget: z.number().int().min(100).max(2000).default(500),
+  // Seconds; Node timers accept up to a signed 32-bit millisecond delay.
+  recallTimeoutSeconds: z
+    .number()
+    .min(0.001)
+    .max(2147483647 / 1000)
+    .default(5),
+  recallConfidencePercent: z.number().min(0).max(100).default(80),
+  recallNoteChars: z.int().positive().default(1000),
+  recallTotalChars: z.int().positive().default(2000),
   temporal: z.boolean().default(true),
   compaction: z.boolean().default(true),
   daily: z.boolean().default(true),

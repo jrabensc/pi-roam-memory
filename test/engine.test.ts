@@ -366,26 +366,74 @@ test("restored forgotten files and revisions stay absent from all read paths", a
   assert.deepEqual(next.tool(turn, "", { op: "search", query: "Jaipur" }), { items: [], nextOffset: null });
   assert.doesNotMatch(next.recall(turn, "", "Jaipur"), /camera|telescope/);
 });
-test("only bounded, prior, same-session user text goes to recall classification", async (t) => {
-  const { engine, root } = setup(t);
-  engine.cfg.capture = false;
-  for (const [i, user] of ["oldest", "other session", "middle", "newest".repeat(100)].entries()) {
-    const session = i === 1 ? "other" : turn.session;
-    engine.capture({
-      ...turn,
-      session,
-      id: session + ":1:" + i,
-      user,
-      at: "2026-01-12T10:00:0" + i + "Z",
-      assistant: "Do not forward",
-    });
-    await engine.queue.runOnce();
-  }
-  assert.equal(engine.recent(turn, ""), "middle\n" + "newest".repeat(100).slice(0, 400));
-  const journal = engine.vault.scan().find((n) => n.body.includes("newest"))!;
-  const path = join(root, journal.path!);
-  writeFileSync(path, readFileSync(path, "utf8").replace("---\n", "---\nprivate: true\n"));
-  assert.equal(engine.recent(turn, ""), "middle");
+test("Jev history is authorized Pi input, never journal text, shared, temporary or forgotten turns", (t) => {
+  const { engine } = setup(t);
   engine.cfg.journal = false;
-  assert.equal(engine.recent(turn, ""), "");
+  const old = Array.from({ length: 6 }, (_, i) => ({
+    source: "1:" + i,
+    user: "Original " + i + " " + "x".repeat(800),
+  }));
+  for (const m of old) engine.clock({ ...turn, id: "s1:" + m.source, user: m.user }, "");
+  const current = { ...turn, id: "s1:1:latest" };
+  const excluded = [
+    { source: "none", user: "No clock row" },
+    { source: "deleted", user: "Forgotten" },
+    { source: "temp", user: "Temporary" },
+    { source: "project", user: "Other project" },
+  ];
+  engine.clock({ ...turn, id: "s1:deleted" }, "");
+  engine.db.prepare("INSERT INTO pm_blocked VALUES (?)").run("s1:deleted");
+  engine.cfg.temporary = ["s1"];
+  engine.clock({ ...turn, id: "s1:temp" }, "");
+  engine.cfg.temporary = [];
+  engine.clock({ ...turn, scope: "project:p", id: "s1:project" }, "p");
+  const candidates = [...old, ...excluded];
+  assert.deepEqual(
+    engine.recent(current, "", candidates),
+    old.slice(1).map((m) => m.user),
+  );
+  assert.deepEqual(engine.recent({ ...current, session: "other" }, "", candidates), []);
+});
+test("repeated mentions reinforce a single dated fact; new evidence enriches it without changing identity", async (t) => {
+  const fact = {
+    action: "CREATE",
+    title: "Garden",
+    body: "I grow mint in the garden.",
+    kind: "fact",
+    evidence: "grow mint",
+  } as const;
+  const { engine } = setup(t, {
+    ...fake,
+    form: async (input, known) =>
+      input.user.includes("basil")
+        ? [
+            {
+              action: "UPDATE",
+              target: known[0].id,
+              body: "I grow mint and basil in the garden.",
+              evidence: "basil",
+            },
+          ]
+        : [fact],
+  });
+  const record = async (n: number, user: string) => {
+    const at = "2026-01-1" + n + "T09:00:00Z";
+    assert.ok(engine.capture({ ...turn, id: "s1:1:" + n, user, at }));
+    await engine.queue.runOnce();
+    const active = engine.vault.scan().filter((n) => n.status === "active" && n.kind === "fact");
+    assert.equal(active.length, 1);
+    assert.equal(active[0].lastConfirmedAt, at);
+    assert.equal(active[0].evidence?.length, n);
+    return active[0];
+  };
+  const first = await record(1, "I grow mint in the garden.");
+  const second = await record(2, "Yes, I still grow mint.");
+  assert.equal(first.id, second.id);
+  assert.equal(second.body, first.body);
+  assert.equal(engine.vault.scan().filter((n) => n.section === "Archive").length, 0);
+  const third = await record(3, "In my garden I grow mint and basil.");
+  assert.equal(first.id, third.id);
+  assert.match(third.body, /basil/);
+  assert.ok(engine.vault.scan().some((n) => n.previous === third.id && n.body === first.body));
+  assert.deepEqual(third.sources, ["s1:1:1", "s1:1:2", "s1:1:3"]);
 });

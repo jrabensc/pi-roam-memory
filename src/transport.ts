@@ -31,15 +31,34 @@ const fields = Object.fromEntries(
 );
 const schema = z.toJSONSchema(z.object({ operations: z.array(operation) }), { target: "draft-7" });
 
+// TypeSafe uses HTTP 400 for many failures. Only this identifier denotes context overflow.
+// https://docs.typesafe.ai/api/errors.md
+export class JevContextOverflow extends Error {}
+const exceeded = z.literal("max_tokens_exceeded");
+const overflow = z.object({
+  detail: z.union([
+    exceeded,
+    z.object({ code: exceeded }),
+    z.object({ type: exceeded }),
+    z.object({ error: exceeded }),
+  ]),
+});
+
+function backgroundBudget(route: keyof typeof endpoints, signal?: AbortSignal) {
+  const timeout = AbortSignal.timeout(route === "deep" ? 90000 : 25000);
+  return signal ? AbortSignal.any([timeout, signal]) : timeout;
+}
+
 /** Server-only transport. No credentials or prompts in the error path. */
 export function transport(
   authorize: (provider: ProviderName, signal: AbortSignal) => Promise<string>,
   send: typeof fetch = fetch,
   signal?: AbortSignal,
+  mode: "background" | "recall" = "background",
 ): Transport {
   async function call(route: keyof typeof endpoints, data: object) {
-    const timeout = AbortSignal.timeout(route === "deep" ? 90000 : 25000);
-    const budget = signal ? AbortSignal.any([timeout, signal]) : timeout;
+    const recall = mode === "recall" && route === "jev";
+    const budget = recall && signal ? signal : backgroundBudget(route, signal);
     let token: string;
     try {
       budget.throwIfAborted();
@@ -57,7 +76,10 @@ export function transport(
       body: JSON.stringify({ model: models[route], ...data }),
     });
     if (!res.ok) {
-      await res.body?.cancel();
+      if (recall && res.status === 400) {
+        const body = await res.json().catch(() => undefined);
+        if (overflow.safeParse(body).success) throw new JevContextOverflow();
+      } else await res.body?.cancel();
       if (res.status === 401 || res.status === 403)
         throw new AuthorizationUnavailable("Provider denied authorization");
       throw new Error(`${route} HTTP ${res.status}`);

@@ -39,7 +39,10 @@ export default defineFacet((host) => {
     });
   });
   thingServer(host, Memory, {
-    accepts: { 1: { methods: { event: { args: (old) => old } } } },
+    accepts: {
+      1: { methods: { event: { args: (old) => old } } },
+      2: { methods: { event: { args: (old) => old } } },
+    },
     implement: ({ caller }) => ({
       control: async ({ action, value }, ctx) => {
         if (caller.kind !== "person") throw forbidden("Owner only");

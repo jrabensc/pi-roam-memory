@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- Enable automatic recall by default when memory is enabled; preserve saved switches. Set the Jev deadline and minimum probability in Settings (defaults: 5 seconds and 80%).
+- Use up to five complete prior user messages from Pi instead of two truncated journal entries. On a Jev context-size error, drop the oldest previous message first.
+- Keep recall results in Pi's native conversation history without changing the user's original input. Check the active context for prior excerpts and keep the clock transient.
+- Replace estimated tokens with configurable character counts: 1,000 per excerpt, 2,000 combined. End excerpts at sentence or word boundaries.
+- Remove result cutoffs that could hide later matches. Allow a timeline by date alone. Tool results remain paginated independently of automatic recall.
+- Existing releases retain their original settings schema and behavior. Review the TypeSafe and transcript disclosures in the README before upgrading.
+
 ## [0.2.0]
 
 Early alpha. This release follows 1.0.1 chronologically; historical Git tags have not been changed.
