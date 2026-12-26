@@ -6,6 +6,7 @@ import { type Settings, scopes } from "./config.ts";
 import { type Note, type Turn, type Intelligence, type Operation, type Job, operation } from "./types.ts";
 import { Vault } from "./vault.ts";
 import { MemoryIndex, resolveTime, timeContext, duplicate } from "./search.ts";
+import { queryMemory, recallContext } from "./retrieval.ts";
 import { Queue } from "./jobs.ts";
 
 const distinct = (items: string[]) => [...new Set(items)];
@@ -147,7 +148,15 @@ export class Engine {
   }
   rebuild() {
     this.#unavailable = true;
-    const all = this.vault.scan();
+    // Sync can restore an erased Markdown file later. Never re-index a forgotten ID,
+    // even if the restored revision no longer lists the original source turn.
+    const retired = new Set(
+      this.db
+        .prepare("SELECT source FROM pm_blocked WHERE source GLOB 'note:*'")
+        .all()
+        .map((row) => String(row.source).slice(5)),
+    );
+    const all = this.vault.scan().filter((n) => !retired.has(n.id));
     const map = new Map(all.map((n) => [n.id, n]));
     if (map.size !== all.length)
       throw new Error("Duplicate memory IDs. Resolve in Obsidian before rebuilding.");
@@ -177,10 +186,15 @@ export class Engine {
   private selection(scope: string) {
     return [...this.#notes.values()].filter((n) => n.scope === scope && n.status === "active");
   }
-  /** Repeated preparations of the same request keep the original elapsed time. */
-  recall(t: Turn, project: string, query = t.user) {
+  private eligible(t: Turn, project: string) {
+    if (this.#closed || this.#unavailable) return [];
     const allowed = scopes(this.cfg, t.session, project);
-    if (!allowed.includes(t.scope) || this.#unavailable || this.#closed) return "";
+    return allowed.includes(t.scope) ? allowed : [];
+  }
+  /** Repeated preparations of the same request keep the original elapsed time. */
+  clock(t: Turn, project: string) {
+    const allowed = this.eligible(t, project);
+    if (!allowed.length) return "";
     const clock = this.db.prepare(
       "SELECT at FROM pm_clock WHERE scope=? AND source<>? AND at<=? ORDER BY at DESC LIMIT 1",
     );
@@ -191,30 +205,45 @@ export class Engine {
       .sort()
       .at(-1);
     this.db.prepare("INSERT OR IGNORE INTO pm_clock VALUES(?,?,?)").run(t.scope, t.id, t.at);
-    const timing = this.cfg.temporal ? timeContext(now(), previous, this.zone) : "";
-    const found = allowed
-      .flatMap((s) => this.index.find(s, query.slice(0, 2000), 6))
-      .filter((n) => this.readable(n));
-    const context = found
-      .map((n) =>
-        JSON.stringify({
-          id: n.id,
-          title: n.title,
-          kind: n.kind,
-          mentioned: n.mentioned,
-          occurred: n.occurred,
-          status: n.status,
-          certainty: n.certainty,
-          validFrom: n.validFrom,
-          validUntil: n.validUntil,
-          lastConfirmedAt: n.lastConfirmedAt,
-          zone: n.zone,
-          body: n.body.slice(0, 780),
-        }),
-      )
-      .join("\n")
-      .slice(0, 5200);
-    return [timing, context].filter(Boolean).join("\n");
+    return this.cfg.temporal ? timeContext(now(), previous, this.zone) : "";
+  }
+  private recentJournals(current: Note[], t: Turn, count: number) {
+    return current
+      .filter((n) => n.kind === "journal" && n.sources[0]?.startsWith(t.session + ":") && n.mentioned < t.at)
+      .sort((a, b) => b.mentioned.localeCompare(a.mentioned))
+      .slice(0, count)
+      .filter((n) => this.readable(n))
+      .reverse();
+  }
+  /** Only messages that passed retention and current privacy checks, never raw request history. */
+  recent(t: Turn, project: string) {
+    if (!this.cfg.journal || !this.eligible(t, project).length) return "";
+    return this.recentJournals(this.selection(t.scope), t, 2)
+      .map((n) => fromJournal(n, this.zone).user.slice(0, 400))
+      .join("\n");
+  }
+  canRecall(t: Turn, project: string) {
+    const allowed = this.eligible(t, project);
+    return (
+      allowed.length > 0 &&
+      !this.blocked(t.id) &&
+      [...this.#notes.values()].some((n) => allowed.includes(n.scope) && n.status === "active")
+    );
+  }
+  context(t: Turn, project: string, query: string, visible: string, budget: number) {
+    const allowed = this.eligible(t, project);
+    if (!allowed.length) return "";
+    const found = this.index.find(allowed, query.slice(0, 2000), 12, { readable: (n) => this.readable(n) });
+    return recallContext(found, visible, budget);
+  }
+  /** Explicit /recall is local and independent of the proactive budget and classifier. */
+  recall(t: Turn, project: string, query = t.user) {
+    return [this.clock(t, project), this.context(t, project, query, "", 2000)].filter(Boolean).join("\n");
+  }
+  tool(t: Turn, project: string, request: unknown) {
+    const allowed = this.eligible(t, project);
+    if (!this.cfg.memoryTools || !allowed.length) return { error: "Memory tools unavailable" };
+    return queryMemory(request, allowed, this.index, this.#notes, (n) => this.readable(n));
   }
   capture(t: Turn) {
     if (
@@ -260,7 +289,10 @@ export class Engine {
       return "";
     const verb = cmd[1].toLowerCase(),
       arg = cmd[2]?.trim() ?? "";
-    if (verb === "recall") return this.recall(t, project, arg) || "No matching memories.";
+    if (verb === "recall") {
+      const context = this.context(t, project, arg, "", 2000);
+      return [this.clock(t, project), context || "No matching memories."].filter(Boolean).join("\n");
+    }
     if (this.blocked(t.id)) return "This source has been forgotten.";
     const cached = this.db.prepare("SELECT result FROM pm_commands WHERE id=?").get(t.id);
     if (cached) return String(cached.result);
@@ -298,6 +330,7 @@ export class Engine {
         for (const src of sources) this.block(src);
         for (const other of [...removals, note]) {
           this.vault.erase(other);
+          this.block("note:" + other.id);
           this.index.remove(other.id);
           this.#notes.delete(other.id);
         }
@@ -462,15 +495,7 @@ export class Engine {
       const t = JSON.parse(job.payload) as Turn;
       if (t.scope !== scope || this.cfg.temporary.includes(t.session) || this.blocked(t.id)) return;
       const current = this.selection(scope);
-      const recent = current
-        .filter(
-          (n) => n.kind === "journal" && n.sources[0]?.startsWith(t.session + ":") && n.mentioned < t.at,
-        )
-        .sort((a, b) => b.mentioned.localeCompare(a.mentioned));
-      t.context = recent
-        .slice(0, 3)
-        .filter((n) => this.readable(n))
-        .reverse()
+      t.context = this.recentJournals(current, t, 3)
         .map((n) => n.body.slice(0, 800))
         .join("\n");
       const existing = this.index

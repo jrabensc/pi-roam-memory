@@ -19,11 +19,15 @@ type Snapshot = {
   online: boolean;
   notes?: number;
   ready: boolean;
+  jevReady: boolean;
+  lastRecall: string;
   error: string;
   queue?: { pending: number; failed: number; done: number };
 };
 const switches = {
   enabled: "Enable personal memory",
+  autoRecall: "Recall selectively with Jev",
+  memoryTools: "Allow the agent to read memories with tools",
   temporal: "Include time and elapsed time",
   journal: "Journal conversations in Markdown",
   capture: "Extract memories automatically",
@@ -100,7 +104,11 @@ function Panel({ held, readOnly }: ThingSettingsProps<typeof Memory>) {
       <RowNote>
         {snap.ready
           ? "Automatic extraction uses your TypeSafe and OpenRouter sign-ins from Pi Roam."
-          : "For automatic extraction, sign in to TypeSafe and OpenRouter in Pi Roam’s Global settings. Use one standard provider of each kind with Use access. Local recall and journaling need neither."}
+          : "For automatic extraction, sign in to TypeSafe and OpenRouter in Pi Roam’s Global settings. Use one standard provider of each kind with Use access. Memory tools, /recall and journaling need neither."}
+      </RowNote>
+      <RowNote>
+        Selective recall sends the current message and up to two recent journaled user messages to TypeSafe
+        before a reply. The tools read locally, but their results go to your chat model.
       </RowNote>
       <RowList>
         {(Object.keys(switches) as (keyof typeof switches)[]).map((key) => (
@@ -112,6 +120,20 @@ function Panel({ held, readOnly }: ThingSettingsProps<typeof Memory>) {
           />
         ))}
       </RowList>
+      {draft.autoRecall && (
+        <label style={{ display: "grid", gap: 4 }}>
+          Automatic recall budget · about {draft.recallBudget} tokens
+          <input
+            type="range"
+            min={100}
+            max={2000}
+            step={100}
+            value={draft.recallBudget}
+            disabled={disabled}
+            onChange={(e) => setDraft({ ...draft, recallBudget: Number(e.target.value) })}
+          />
+        </label>
+      )}
       <RowNote>
         In a project, use /memory project, /memory combined or /memory off. In this chat, /memory resume ends
         temporary mode.
@@ -122,6 +144,15 @@ function Panel({ held, readOnly }: ThingSettingsProps<typeof Memory>) {
         </button>
       </div>
       <RowHeading>Processing</RowHeading>
+      <RowNote>
+        Selective recall:{" "}
+        {!snap.online || !snap.settings.autoRecall
+          ? "Off"
+          : snap.jevReady
+            ? snap.lastRecall
+            : "TypeSafe unavailable"}{" "}
+        · Tools: {snap.online && snap.settings.memoryTools ? "On" : "Off"}
+      </RowNote>
       <output>
         {snap.online
           ? `${snap.notes} notes · ${snap.queue?.pending} pending · ${snap.queue?.failed} failed · ${snap.queue?.done} completed`

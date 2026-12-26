@@ -1,4 +1,4 @@
-import { method, obj, oneOf, str, viewer, arr } from "@earendil-works/pi-roam/v1";
+import { opt, method, obj, oneOf, str, viewer, arr } from "@earendil-works/pi-roam/v1";
 import { memoryPlugin as memory } from "./plugin.ts";
 export { memory };
 export const messages = memory.messages({
@@ -9,7 +9,16 @@ export const messages = memory.messages({
     hidden: "Memory is disabled here.",
   },
 });
-export const Memory = memory.thing("memory", {
+const fields = {
+  person: str(),
+  project: str(),
+  source: str(),
+  at: str(),
+  user: str(),
+  answer: str(),
+  ids: arr(str()),
+};
+export const MemoryV1 = memory.thing("memory", {
   version: 1,
   seed: { name: "Personal memory", input: {} },
   input: obj({}),
@@ -18,13 +27,7 @@ export const Memory = memory.thing("memory", {
     event: method(
       obj({
         kind: oneOf("recall", "capture", "compact"),
-        person: str(),
-        project: str(),
-        source: str(),
-        at: str(),
-        user: str(),
-        answer: str(),
-        ids: arr(str()),
+        ...fields,
       }),
       str(),
     ),
@@ -34,3 +37,14 @@ export const Memory = memory.thing("memory", {
     use: { label: messages.message("use"), for: "agents", atLeast: viewer, gives: ["event"] },
   },
 });
+// Workers already running during a rolling plugin update can keep their original binding.
+export const Memory = MemoryV1.evolve((e) =>
+  e.args(
+    "event",
+    obj({
+      kind: oneOf("recall", "capture", "compact", "tool"),
+      ...fields,
+      visible: opt(str({ max: 16000 })),
+    }),
+  ),
+);

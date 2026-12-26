@@ -12,11 +12,13 @@ import { join, isAbsolute } from "node:path";
 import { Engine, commandOf } from "./engine.ts";
 import { options, scopes, type Settings } from "./config.ts";
 import { transport, type NativeProviders, type RequestScope } from "./transport.ts";
+import { RelevanceGate } from "./relevance.ts";
 import { Models } from "./models.ts";
 import type { Turn, Intelligence } from "./types.ts";
 
 export interface SessionEvent {
-  kind: "recall" | "capture" | "compact";
+  kind: "recall" | "capture" | "compact" | "tool";
+  visible?: string;
   person: string;
   project: string;
   source: string;
@@ -51,6 +53,14 @@ export class Service {
   #controller?: AbortController;
   #switching = false;
   #error = "";
+  #gate?: RelevanceGate;
+  #lastRecall = "Not yet checked";
+  #generation = 0;
+  private clearGate() {
+    this.#generation++;
+    this.#gate?.clear();
+    this.#lastRecall = "Not yet checked";
+  }
   readonly #provider: NativeProviders | Intelligence;
   constructor(dir: string, provider: NativeProviders | Intelligence) {
     this.dir = dir;
@@ -97,11 +107,15 @@ export class Service {
     const models =
       "form" in this.#provider ? this.#provider : nativeModels(this.#provider, this.#controller.signal);
     this.#engine = new Engine(root, join(this.dir, id + ".sqlite"), cfg, models);
+    if (cfg.autoRecall && "authorize" in this.#provider)
+      this.#gate = new RelevanceGate(this.#provider, this.#controller.signal);
     this.#engine.start();
   }
   private async stop() {
     const old = this.#engine;
     this.#engine = undefined;
+    this.clearGate();
+    this.#gate = undefined;
     this.#controller?.abort();
     await old?.close();
   }
@@ -113,6 +127,7 @@ export class Service {
     if (this.#owner && owner !== this.#owner) throw new Error("Another owner manages this vault.");
     if (this.#switching) throw new Error("Memory settings are being saved.");
     const ready = "form" in this.#provider || (await this.#provider.ready());
+    const jevReady = ready || ("authorize" in this.#provider && (await this.#provider.ready("typesafe")));
     if (this.#switching || this.#stopping || (this.#owner && this.#owner !== owner))
       throw new Error("Settings unavailable");
     if (!this.#owner) this.#settings.capture = ready;
@@ -156,15 +171,17 @@ export class Service {
       queue: this.#engine?.queue.stats(),
       error: this.#error,
       ready,
+      jevReady,
+      lastRecall: this.#lastRecall,
     });
   }
-  event(session: string, event: SessionEvent) {
+  async event(session: string, event: SessionEvent, authorized: () => boolean = () => true) {
     const engine = this.#engine,
       cfg = this.#settings;
-    if (!engine || !this.#owner || event.person !== this.#owner || this.#switching) return "";
+    if (!engine || !this.#owner || event.person !== this.#owner || !this.online || !authorized()) return "";
     const p = event.project;
-    const cmd = commandOf(event.user);
-    if (cmd?.[1].toLowerCase() === "memory" && event.kind === "recall") {
+    const cmd = event.kind === "recall" ? commandOf(event.user) : null;
+    if (cmd?.[1].toLowerCase() === "memory") {
       const mode = cmd[2]?.trim().toLowerCase();
       if (mode === "temporary" || mode === "resume") {
         cfg.temporary = cfg.temporary.filter((s) => s !== session);
@@ -181,6 +198,7 @@ export class Service {
         }
       } else
         return "Use /memory temporary or /memory resume. In a project: /memory combined, /memory project or /memory off.";
+      this.clearGate();
       this.persist();
       return `Memory setting applied: ${mode}.`;
     }
@@ -196,7 +214,43 @@ export class Service {
       user: event.user,
       assistant: event.answer,
     };
-    if (event.kind === "recall") return cmd ? engine.command(t, p) : engine.recall(t, p);
+    if (event.kind === "tool") {
+      if (!cfg.memoryTools || event.user.length > 8192) return "";
+      try {
+        return JSON.stringify(engine.tool(t, p, JSON.parse(event.user)));
+      } catch {
+        return JSON.stringify({ error: "Unable to read memory" });
+      }
+    }
+    if (event.kind === "recall") {
+      if (cmd) {
+        if (["forget", "correct"].includes(cmd[1].toLowerCase())) this.clearGate();
+        return engine.command(t, p);
+      }
+      const timing = engine.clock(t, p);
+      if (!cfg.autoRecall || !this.#gate || !engine.canRecall(t, p)) return timing;
+      const gate = this.#gate;
+      const generation = this.#generation;
+      const decision = await gate.check(t, engine.recent(t, p));
+      // Never return the result of an outstanding request after a privacy change.
+      if (
+        this.#engine !== engine ||
+        this.#gate !== gate ||
+        !this.online ||
+        generation !== this.#generation ||
+        !authorized() ||
+        !engine.canRecall(t, p)
+      )
+        return "";
+      if (decision !== "yes") {
+        this.#lastRecall =
+          decision === "no" ? "Skipped" : decision === "timeout" ? "Timed out" : "Jev unavailable";
+        return timing;
+      }
+      const context = engine.context(t, p, t.user, event.visible ?? "", cfg.recallBudget);
+      this.#lastRecall = context ? "Included memories" : "No new matches";
+      return [timing, context].filter(Boolean).join("\n");
+    }
     if (event.kind === "compact") engine.compact(scope, session, t.id, event.ids.map(source));
     else engine.capture(t);
     return "";

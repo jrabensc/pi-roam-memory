@@ -17,7 +17,7 @@ import {
   testHarness,
 } from "@earendil-works/pi-roam/v1/testing";
 import { fauxAssistantMessage, fauxText } from "@earendil-works/pi-roam/v1/worker";
-import { Memory } from "../contract.ts";
+import { Memory, MemoryV1 } from "../contract.ts";
 
 import { Workspace, until, withAbortSignal } from "@earendil-works/pi-roam/v1";
 import { OneThing } from "@earendil-works/pi-roam/v1/server";
@@ -38,11 +38,12 @@ test(
       const settings = await s.host.root(
         async (c) => {
           const rows = await c.get(ThingsList, { workspace: PI_WORKSPACE, kind: Memory.name, from: "" });
-          const watch = await rows.list.watch(c);
-          const row = watch.value.rows[0];
-          await watch.stop();
+          const row = (await until(rows.list, (r) => r.rows.length > 0, c)).rows[0];
           assert.ok(row);
-          const ref = await c.get(Memory.contract, { workspace: PI_WORKSPACE, thing: idOf(Memory, row)! });
+          const ref = await c.get(MemoryV1.contract, {
+            workspace: PI_WORKSPACE,
+            thing: idOf(MemoryV1, row)!,
+          });
           const admin = withTicks(ref, "manage")!;
           const data = await admin.control(
             {
@@ -73,17 +74,19 @@ test(
         const files = (section: string) => readdirSync(join(s.home, "AI Memory", section));
         assert.equal(files("10 - Inbox").length, 1);
         let received = "";
-        const question = async () => {
+        const question = async (message = "What about my telescope?") => {
           h.respond([
             (c) => {
               received = JSON.stringify(c.messages.at(-1));
               return fauxAssistantMessage("OK");
             },
           ]);
-          assert.equal((await h.ask("What about my telescope?", ctx)).status, "done");
+          assert.equal((await h.ask(message, ctx)).status, "done");
         };
-        await question();
+        await question("/recall telescope");
         assert.match(received, /I keep a telescope/);
+        await question();
+        assert.doesNotMatch(received, /I keep a telescope/);
         assert.match(received, /Current time:/);
         for (let i = 0; i < 50 && !files("02 - Journal").length; i++)
           await new Promise((r) => setTimeout(r, 30));
@@ -127,11 +130,17 @@ test(
       const budget = withAbortSignal(AbortSignal.timeout(15000), ctx);
       // Prevent the built-in OpenRouter catalog from reaching the network in this test.
       const dispatched: string[] = [];
+      const relevance: string[] = [];
       const original = globalThis.fetch;
       t.mock.method(globalThis, "fetch", async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
         const url = new URL(input instanceof Request ? input.url : input);
         if (["localhost", "127.0.0.1"].includes(url.hostname)) return original(input, init);
         if (url.pathname.endsWith("/systemone")) {
+          const body = JSON.parse(String(init?.body));
+          if (body.questions.relevant) {
+            relevance.push(new Headers(init?.headers).get("authorization")!);
+            return Response.json({ answers: { relevant: { type: "noul", noul: 0.97 } } });
+          }
           dispatched.push(new Headers(init?.headers).get("authorization")!);
           return Response.json({ answers: { intent: { choice: "routine", probabilities: { routine: 1 } } } });
         }
@@ -180,15 +189,14 @@ test(
         await until(vault.thing, (id) => id !== "", c);
       }, budget);
       const one = await signIn("typesafe", "fixture-one");
+      assert.equal(await auth.ready("typesafe"), true);
       assert.equal(await auth.ready(), false);
       await signIn("openrouter", "fixture-two");
       assert.equal(await auth.ready(), true);
       await s.host.root(
         async (c) => {
           const rows = await c.get(ThingsList, { workspace: PI_WORKSPACE, kind: Memory.name, from: "" });
-          const watch = await rows.list.watch(c);
-          const row = watch.value.rows[0];
-          await watch.stop();
+          const row = (await until(rows.list, (r) => r.rows.length > 0, c)).rows[0];
           assert.ok(row);
           const ref = await c.get(Memory.contract, { workspace: PI_WORKSPACE, thing: idOf(Memory, row)! });
           const admin = withTicks(ref, "manage")!;
@@ -202,6 +210,7 @@ test(
                 enabled: true,
                 vault: s.home,
                 capture: true,
+                autoRecall: true,
                 daily: false,
                 weekly: false,
               }),
@@ -220,6 +229,24 @@ test(
         assert.equal((await h.ask("Hello", ctx)).status, "done");
         for (let i = 0; i < 60 && !dispatched.length; i++) await new Promise((r) => setTimeout(r, 30));
         assert.deepEqual(dispatched, ["Bearer fixture-one"]);
+        // A prior note from outside this chat qualifies for automatic injection.
+        const seed = await testHarness(s, { plugins: [root], settings: "agent thing" }, ctx);
+        try {
+          seed.respond([fauxAssistantMessage("OK")]);
+          assert.equal((await seed.ask("/remember The telescope is on the balcony.", ctx)).status, "done");
+        } finally {
+          await seed.close(ctx);
+        }
+        let injected = "";
+        h.respond([
+          (c) => {
+            injected = JSON.stringify(c.messages.at(-1));
+            return fauxAssistantMessage("OK");
+          },
+        ]);
+        assert.equal((await h.ask("Where is my telescope?", ctx)).status, "done");
+        assert.deepEqual(relevance, ["Bearer fixture-one"]);
+        assert.match(injected, /telescope is on the balcony/);
         const target = { scope: "global", session: h.session };
         const received: string[] = [];
         const io = transport(

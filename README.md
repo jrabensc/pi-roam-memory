@@ -1,8 +1,10 @@
 # Pi Roam Memory
 
+**v0.2.0 · Early alpha.** This release starts pre-1.0 numbering. The older `v1.0.0` and `v1.0.1` tags are preserved. Use the Git source below or pin `@v0.2.0`.
+
 Remember facts, decisions and experiences across Pi Roam conversations. Memories live in your Obsidian vault as Markdown with dates, source references and wikilinks. Edit them in Obsidian or ask Pi to recall them in another session.
 
-**No Obsidian plugin, database server or API keys required for local memory.** Automatic extraction is optional. Your conversation model stays the same.
+**No Obsidian plugin, database server or API keys required for local memory.** Selective recall and automatic extraction are optional. Your conversation model stays the same.
 
 ## Install
 
@@ -15,7 +17,7 @@ Requires Pi Roam 1.10.x or a compatible 1.x release, Git, and an existing vault 
    ```
 
 2. Open **Settings → Personal memory**. Enter the absolute path to your vault on the server. Keep `AI Memory` as a dedicated folder, preferably empty. Leave the time zone blank to use the server's time zone.
-3. Review the switches, turn on **Enable personal memory** and save. Journaling saves eligible chats as Markdown by default; turn it off if you only want explicit notes. Leave **Extract memories automatically** off for local memory without extraction providers.
+3. Review the switches, turn on **Enable personal memory** and save. Journaling saves eligible chats as Markdown by default; turn it off if you only want explicit notes. Leave **Recall selectively with Jev** and **Extract memories automatically** off to avoid memory-provider calls.
 
 **CLI alternative to step 1** (with Pi running):
 
@@ -23,7 +25,7 @@ Requires Pi Roam 1.10.x or a compatible 1.x release, Git, and an existing vault 
 pi-roam plugin install git:github.com/silacode/pi-roam-memory
 ```
 
-No clone, build or manual npm install is needed for the Git source. To pin a release, append `@v1.0.1` to the source. To update an unpinned installation, use the Plugins page or `pi-roam plugin update git:github.com/silacode/pi-roam-memory`.
+No clone, build or manual npm install is needed for the Git source. To pin a release, append `@v0.2.0` to the source. To update an unpinned installation, use the Plugins page or `pi-roam plugin update git:github.com/silacode/pi-roam-memory`.
 
 ## Try it
 
@@ -31,7 +33,25 @@ Send `/remember I grow mint on my balcony.` in a private owner session. Start an
 
 Search runs locally. The selected conversation model sees recalled excerpts when answering. **This is not an offline chat mode.**
 
-## Optional: automatic memory
+## Selective recall and read-only tools
+
+**Remember continuously, recall selectively.** The plugin no longer injects keyword matches on every turn. These controls are independent:
+
+- **Recall selectively with Jev** (off until enabled, including upgrades): before an eligible reply, Pi authorizes TypeSafe Jev. The question is whether outside personal knowledge would materially improve this answer. Input is the current user message and, when journaling is on, up to two prior eligible journaled user messages from this session (400 characters apiece). No OpenRouter account is needed for this check.
+- With a probability of at least 0.90 the plugin searches locally using SQLite FTS5, BM25, aliases, dates and links. It removes duplicates and skips excerpts already visible in recent conversation. The budget is adjustable from 100 to 2,000 estimated tokens (default 500). Token counts are estimates, not a guarantee for every chat model.
+- The gate has a 250 ms deadline including authorization, not a guarantee for the entire request. A timeout, unavailable provider, low confidence or no usable match means **no automatic note excerpts**. Repeated hooks share the decision for that input. Time awareness works independently. Refresh status in Settings to see the last decision.
+- **Allow the agent to read memories with tools** (on by default): the conversation model may investigate when useful, even after a negative Jev decision. These tools do not invoke a classifier themselves. Tool responses are visible to the conversation model and may remain in Pi's transcript. Disable this switch as well as selective recall to use only explicit commands for retrieval.
+
+| Tool | Use |
+| --- | --- |
+| `memory_search` | Find matching notes and IDs by keywords or alias. |
+| `memory_read` | Read a note by ID, including its body and evidence, in pages. |
+| `memory_timeline` | Trace a note ID or query chronologically, including historical revisions. |
+| `memory_related` | Explore linked notes and backlinks from a note ID. |
+
+For example, ask **“Read everything about my balcony garden and give me a timeline of what changed.”** The agent can search first, follow links, and read more pages using the returned `nextOffset`. These are native Pi Roam tools (exposed through Code Mode), not slash commands. Tool scope and date filters narrow results, never widen access. To force a local lookup without Jev use `/recall balcony garden`.
+
+## Optional: automatic extraction
 
 If you already use the standard **TypeSafe** and **OpenRouter** providers at Global in Pi Roam, enable **Extract memories automatically** and save. No separate keys, environment variables, or restart are required. Otherwise, add the missing sign-ins in **Global → Settings → + New → Model provider**, then refresh the memory settings.
 
@@ -45,7 +65,7 @@ Send commands as their own human message. They are processed before the conversa
 
 - `/remember text` saves an explicit note immediately. `/recall query` retrieves matches with IDs.
 - `/correct ID replacement text` retains the previous version in `09 - Archive`.
-- `/forget ID` deletes that managed file (including edits in it), its directly associated revisions and source journals, and blocks replay of those source IDs. A journal may cover more than one fact. This is not global text redaction: other notes, Pi transcripts, provider records, backups and sync history are not scrubbed. A later independent mention is new evidence.
+- `/forget ID` deletes that managed file (including edits in it), its directly associated revisions and source journals, and blocks replay of those source IDs. IDs deleted by this release are also excluded if sync restores the files. A journal may cover more than one fact. This is not global text redaction: other notes, Pi transcripts, provider records, backups and sync history are not scrubbed. A later independent mention is new evidence.
 - `/memory temporary` stops memory in this session and purges waiting turns. Use **before** entering private information. `/memory resume` re-enables it. The conversation itself still exists in Pi; for a fresh context start another session.
 - Within a project `/memory combined` reads project and global notes and writes to the project. `/memory project` reads and writes only that project. `/memory off` disables memory there. The immediate parent workspace determines project scope.
 - Disable the global switch to pause processing. It does not delete notes, settings or previously queued work. Uninstalling is not a data erasure operation.

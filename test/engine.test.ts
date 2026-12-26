@@ -166,14 +166,17 @@ test("server binds to one owner, settings and scope survive restart", async (t) 
       answer: "",
       ids: [],
     };
-    assert.match(svc.event("s1", req), /applied/);
-    assert.match(svc.event("s1", { ...req, source: "1:2", user: "/remember telescope" }), /Remembered/);
-    assert.equal(svc.event("s1", { ...req, person: "B", user: "telescope" }), "");
+    assert.match(await svc.event("s1", req), /applied/);
+    assert.match(await svc.event("s1", { ...req, source: "1:2", user: "/remember telescope" }), /Remembered/);
+    assert.equal(await svc.event("s1", { ...req, person: "B", user: "telescope" }), "");
     await svc.close();
     const next = new Service(store, fake);
     t.after(() => next.close());
-    assert.match(next.event("s2", { ...req, user: "telescope" }), /telescope/);
-    assert.doesNotMatch(next.event("s2", { ...req, user: "telescope", project: "" }), /telescope/);
+    assert.match(await next.event("s2", { ...req, user: "/recall telescope" }), /telescope/);
+    assert.doesNotMatch(
+      await next.event("s2", { ...req, user: "/recall telescope", project: "" }),
+      /telescope/,
+    );
   } finally {
     await svc.close();
   }
@@ -341,4 +344,48 @@ test("denied Pi authorization fails closed without disclosure or fallback", asyn
   await assert.rejects(m.form(turn, []), { message: "Pi Roam provider authorization unavailable" });
   assert.equal(sent, false);
   assert.deepEqual(attempts, ["typesafe"]);
+});
+
+test("restored forgotten files and revisions stay absent from all read paths", async (t) => {
+  const { engine, root, make } = setup(t);
+  const id = engine.command({ ...turn, user: "/remember Jaipur telescope" }, "").split(" ")[1];
+  engine.command({ ...turn, id: "s1:1:2", user: "/correct " + id + " Jaipur camera" }, "");
+  const originals = engine.vault
+    .scan()
+    .map((n) => ({ path: join(root, n.path!), text: readFileSync(join(root, n.path!)), id: n.id }));
+  assert.equal(originals.length, 2);
+  assert.match(engine.command({ ...turn, id: "s1:1:3", user: "/forget " + id }, ""), /Forgot/);
+  await engine.close();
+  for (const file of originals) writeFileSync(file.path, file.text);
+  const next = make();
+  t.after(() => next.close());
+  for (const { id } of originals) {
+    for (const op of ["read", "related", "timeline"])
+      assert.deepEqual(next.tool(turn, "", { op, id }), { error: "Memory not found" });
+  }
+  assert.deepEqual(next.tool(turn, "", { op: "search", query: "Jaipur" }), { items: [], nextOffset: null });
+  assert.doesNotMatch(next.recall(turn, "", "Jaipur"), /camera|telescope/);
+});
+test("only bounded, prior, same-session user text goes to recall classification", async (t) => {
+  const { engine, root } = setup(t);
+  engine.cfg.capture = false;
+  for (const [i, user] of ["oldest", "other session", "middle", "newest".repeat(100)].entries()) {
+    const session = i === 1 ? "other" : turn.session;
+    engine.capture({
+      ...turn,
+      session,
+      id: session + ":1:" + i,
+      user,
+      at: "2026-01-12T10:00:0" + i + "Z",
+      assistant: "Do not forward",
+    });
+    await engine.queue.runOnce();
+  }
+  assert.equal(engine.recent(turn, ""), "middle\n" + "newest".repeat(100).slice(0, 400));
+  const journal = engine.vault.scan().find((n) => n.body.includes("newest"))!;
+  const path = join(root, journal.path!);
+  writeFileSync(path, readFileSync(path, "utf8").replace("---\n", "---\nprivate: true\n"));
+  assert.equal(engine.recent(turn, ""), "middle");
+  engine.cfg.journal = false;
+  assert.equal(engine.recent(turn, ""), "");
 });

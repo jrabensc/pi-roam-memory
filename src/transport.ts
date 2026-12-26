@@ -5,7 +5,7 @@ import { AuthorizationUnavailable, type Transport } from "./models.ts";
 export type ProviderName = "typesafe" | "openrouter";
 export type RequestScope = { scope: string; session?: string };
 export interface NativeProviders {
-  ready(): Promise<boolean>;
+  ready(provider?: ProviderName): Promise<boolean>;
   authorize(name: ProviderName, target: RequestScope, signal: AbortSignal): Promise<string>;
 }
 

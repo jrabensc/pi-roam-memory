@@ -198,3 +198,60 @@ test("identical activities may be distinct occurrences; a repeated source or exa
   assert.equal(duplicate([dated], { ...op, date: "today" }, turn), undefined);
   assert.equal(duplicate([dated], { ...op, date: "recently" }, turn), undefined);
 });
+
+test("exact aliases bypass token filtering and deterministic ties survive a rebuild", (t) => {
+  const { index, ids } = setup(t);
+  const rows = [
+    note("plus", { aliases: ["++", "Who", "Ocean view"], body: "Long note ".repeat(200) }),
+    note("z", { body: "Ocean view" }),
+    note("a", { body: "Ocean view" }),
+  ];
+  for (const order of [rows, rows.toReversed()]) {
+    index.refresh(order);
+    assert.deepEqual(ids(" ++ "), ["plus"]);
+    assert.deepEqual(ids("who"), ["plus"]);
+    assert.deepEqual(ids("OCEAN   VIEW"), ["plus", "a", "z"]);
+  }
+});
+
+test("combined scopes preserve native FTS5 BM25 order before expanding the graph", (t) => {
+  const { index, db } = setup(t);
+  index.refresh([
+    note("old", { scope: "project:a", body: "fossil ".repeat(12), occurred: "1970-01-01" }),
+    note("new", { title: "Recent fossil", body: "Last week's excavation", links: ["Neighbor"] }),
+    note("Neighbor"),
+    note("hidden", { scope: "project:ab", body: "fossil" }),
+  ]);
+  const expected = db
+    .prepare(
+      `
+    SELECT n.id FROM pm_fts JOIN pm_search n ON n.key=pm_fts.rowid
+    WHERE pm_fts MATCH 'fossil' AND n.scope IN ('global','project:a') ORDER BY bm25(pm_fts)`,
+    )
+    .all()
+    .map((row) => row.id);
+  const result = index.find(["global", "project:a"], "fossil");
+  assert.deepEqual(
+    result.map((n) => n.id),
+    [...expected, "Neighbor"],
+  );
+  assert.equal(result[0].id, "old");
+});
+
+test("unreadable graph vertices cannot seed or bridge automatic recall", (t) => {
+  const { index } = setup(t);
+  index.refresh([
+    note("seed", { body: "Dandelion", links: ["bridge"] }),
+    note("bridge", { links: ["end"] }),
+    note("end"),
+  ]);
+  const search = (deny: string) =>
+    index
+      .find("global", "dandelion", 10, {
+        readable: (n) => n.id !== deny,
+      })
+      .map((n) => n.id);
+  assert.deepEqual(search("seed"), []);
+  assert.deepEqual(search("bridge"), ["seed"]);
+  assert.deepEqual(search(""), ["seed", "bridge", "end"]);
+});

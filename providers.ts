@@ -72,11 +72,12 @@ async function login(ctx: Ctx<PiRoamPrincipal>, name: ProviderName, target: Requ
 
 export function piProviders(host: Host<PiRoamPrincipal>): NativeProviders {
   return {
-    async ready() {
+    async ready(provider) {
       try {
         return await host.root(
           async (ctx) => {
             const target = { scope: "global" };
+            if (provider) return !!(await login(ctx, provider, target));
             return !!(await login(ctx, "typesafe", target)) && !!(await login(ctx, "openrouter", target));
           },
           withAbortSignal(AbortSignal.timeout(5000), BACKGROUND_CONTEXT),

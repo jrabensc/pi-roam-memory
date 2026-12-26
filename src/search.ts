@@ -130,21 +130,10 @@ function matchQuery(query: string): string | undefined {
   );
 }
 
-function temporalScore(note: Note, now: number, date: string | undefined, historical: boolean): number {
-  if (date && note.occurred?.slice(0, 10) === date) return 2;
-  if (historical && !date) return note.status === "superseded" ? 0.4 : 0;
-  const asOf = date ?? new Date(now).toISOString().slice(0, 10);
-  if (
-    (note.validUntil && note.validUntil.slice(0, 10) < asOf) ||
-    (note.validFrom && note.validFrom.slice(0, 10) > asOf)
-  )
-    return -1;
-  if (date) return 0;
-  const age = now - Date.parse(note.occurred ?? note.mentioned);
-  return Number.isFinite(age) ? 0.35 / (1 + Math.abs(age) / (90 * day)) : 0;
-}
-
-type Hit = { note: Note; score: number };
+type FindOptions = {
+  readable?: (note: Note) => boolean;
+  history?: boolean; // Explicit timeline only, never automatic recall.
+};
 
 /** Persistent derived index; no result or Note objects are cached between reads. */
 export class MemoryIndex implements Search {
@@ -167,6 +156,17 @@ export class MemoryIndex implements Search {
       ) WITHOUT ROWID;
       CREATE INDEX IF NOT EXISTS pm_refs_term ON pm_refs(term, side);
     `);
+    // Exact names have a separate lookup: aliases can be stop words or punctuation.
+    // Otherwise preserve FTS5's own ranking. Calendar matches and validity are
+    // discrete ordering rules, not coefficients added to a relevance score.
+    const visible = `n.scope IN (SELECT value FROM json_each($scopes)) AND
+      (n.status='active' OR ($past AND n.status='superseded') OR $history)`;
+    const order = (rank: string) => `ORDER BY
+      (coalesce(substr(json_extract(n.note,'$.occurred'),1,10),'')=$date) DESC,
+      ${rank}
+      (coalesce(substr(json_extract(n.note,'$.validFrom'),1,10),'') <= $asOf AND
+       coalesce(substr(json_extract(n.note,'$.validUntil'),1,10),'9999-12-31') >= $asOf) DESC,
+      coalesce(json_extract(n.note,'$.occurred'),json_extract(n.note,'$.mentioned')) DESC, n.id`;
     this.sql = {
       insert: db.prepare("INSERT INTO pm_search(id,scope,status,note) VALUES(?,?,?,?)"),
       index: db.prepare(
@@ -176,20 +176,24 @@ export class MemoryIndex implements Search {
       remove: db.prepare("DELETE FROM pm_search WHERE id=? RETURNING key"),
       unindex: db.prepare("DELETE FROM pm_fts WHERE rowid=?"),
       unlink: db.prepare("DELETE FROM pm_refs WHERE owner=?"),
+      exact: db.prepare(`
+        SELECT n.note FROM pm_refs a JOIN pm_search n ON n.key=a.owner
+        WHERE a.term=$text AND a.side='name' AND ${visible} ${order("")}`),
       search: db.prepare(`
-        SELECT n.key, n.note, bm25(pm_fts, 6, 5, 1, 2, 0.4, 2) AS weight
-        FROM pm_fts JOIN pm_search n ON n.key=pm_fts.rowid
-        WHERE pm_fts MATCH ? AND n.scope=? AND (n.status='active' OR ?)
-        ORDER BY weight, n.key LIMIT ?`),
-      // Name <-> reference in either direction; never connect two notes merely for
-      // mentioning the same name. Shared durable entity IDs are a separate edge.
+        SELECT n.note FROM pm_fts JOIN pm_search n ON n.key=pm_fts.rowid
+        WHERE pm_fts MATCH $match AND ${visible} ${order("bm25(pm_fts),")}`),
+      // Follow names, backlinks, durable identities and revision pointers. No
+      // edges between notes merely mentioning the same name. Never cross scopes.
       neighbors: db.prepare(`
-        SELECT DISTINCT n.key, n.note FROM pm_refs a JOIN pm_refs b ON a.term=b.term
-        JOIN pm_search n ON n.key=b.owner
-        WHERE a.owner=? AND b.owner<>a.owner AND n.scope=? AND (n.status='active' OR ?)
-          AND ((a.side='entity' AND b.side='entity') OR
-               (a.side='name' AND b.side='link') OR (a.side='link' AND b.side='name'))
-        LIMIT 24`),
+        SELECT DISTINCT n.id, n.note FROM pm_search root JOIN pm_refs a ON a.owner=root.key
+        JOIN pm_refs b ON a.term=b.term JOIN pm_search n ON n.key=b.owner
+        WHERE root.id=? AND root.scope=? AND n.scope=root.scope AND n.id<>root.id
+          AND (n.status='active' OR (? AND n.status='superseded') OR ?)
+          AND ((a.side IN ('entity','event') AND a.side=b.side) OR
+               (a.side IN ('name','id') AND b.side='link') OR
+               (a.side='link' AND b.side IN ('name','id')) OR
+               (a.side='id' AND b.side='previous') OR (a.side='previous' AND b.side='id'))
+        ORDER BY n.id LIMIT ?`),
     };
   }
 
@@ -205,7 +209,6 @@ export class MemoryIndex implements Search {
   }
 
   private add(note: Note) {
-    if (note.status !== "active" && note.status !== "superseded") return;
     const key = this.sql.insert.run(note.id, note.scope, note.status, JSON.stringify(note)).lastInsertRowid;
     const refs = links(note);
     this.sql.index.run(
@@ -217,7 +220,10 @@ export class MemoryIndex implements Search {
       `${note.section} ${note.kind}`,
       [note.occurred, note.validFrom, note.validUntil].map((d) => d?.slice(0, 10)).join(" "),
     );
-    for (const name of [note.id, note.title, ...note.aliases]) {
+    this.sql.ref.run(key, normalize(note.id), "id");
+    if (note.previous) this.sql.ref.run(key, normalize(note.previous), "previous");
+    if (note.eventId) this.sql.ref.run(key, note.eventId, "event");
+    for (const name of [note.title, ...note.aliases]) {
       if (normalize(name)) this.sql.ref.run(key, normalize(name), "name");
     }
     for (const ref of refs) this.sql.ref.run(key, normalize(ref), "link");
@@ -250,47 +256,59 @@ export class MemoryIndex implements Search {
     this.write(() => this.drop(id));
   }
 
-  find(scope: Scope, query: string, limit = 10): Note[] {
+  related(note: Note, history = true, past = true): Note[] {
+    return this.sql.neighbors
+      .all(note.id, note.scope, +past, +history, history ? -1 : 24)
+      .map((row) => JSON.parse(String(row.note)));
+  }
+
+  find(scope: Scope | Scope[], query: string, limit = 10, options: FindOptions = {}): Note[] {
     const text = normalize(query.slice(0, 8192));
+    if (!text || !Number.isSafeInteger(limit) || limit < 1) return [];
     const match = matchQuery(text);
-    if (!match || !Number.isSafeInteger(limit) || limit < 1) return [];
     const date = text.match(/\b\d{4}-\d\d-\d\d\b/)?.[0];
-    const historical =
+    const past =
       !!date ||
       /\b(history|historical|former(?:ly)?|previous(?:ly)?|earlier|past|used to|before|as of|superseded|(?:19|20)\d\d)\b/.test(
         text,
       );
-    const rows = this.sql.search.all(match, scope, +historical, Math.max(64, Math.min(1000, limit * 5)));
-    if (!rows.length) return [];
-    const best = Number(rows[0].weight);
-    const hits = new Map<number, Hit>();
-    const now = Date.now();
-    for (const row of rows) {
-      const note: Note = JSON.parse(String(row.note));
-      const exact = [note.title, ...note.aliases].some((name) => normalize(name) === text);
-      // BM25 is negative; divide by the strongest match to normalize across corpus sizes.
-      const lexical = 1 + Number(row.weight) / best + (exact ? 1.5 : 0);
-      hits.set(Number(row.key), { note, score: lexical + temporalScore(note, now, date, historical) });
+    const history = options.history ?? false;
+    const params = {
+      $scopes: JSON.stringify(Array.isArray(scope) ? scope : [scope]),
+      $past: +past,
+      $history: +history,
+      $date: date ?? null,
+      $asOf: date ?? new Date().toISOString().slice(0, 10),
+    };
+    const seen = new Set<string>();
+    const hits: Note[] = [];
+    const add = (note: Note) => {
+      if (seen.has(note.id)) return;
+      seen.add(note.id);
+      if (!options.readable || options.readable(note)) hits.push(note);
+    };
+    for (const row of this.sql.exact.iterate({ ...params, $text: text })) {
+      add(JSON.parse(String(row.note)));
+      if (hits.length >= limit) return hits;
     }
-    // Bounded two-hop expansion from strong seeds, following links and backlinks.
-    let frontier = [...hits].sort((a, b) => b[1].score - a[1].score).slice(0, 12);
+    if (match) {
+      for (const row of this.sql.search.iterate({ ...params, $match: match })) {
+        add(JSON.parse(String(row.note)));
+        if (hits.length >= limit) return hits;
+      }
+    }
+    // Direct matches precede graph matches. Only readable hits can seed a hop.
+    let frontier = hits.slice(0, 12);
     for (let hop = 0; hop < 2; hop++) {
-      const next: [number, Hit][] = [];
-      for (const [key, hit] of frontier) {
-        for (const row of this.sql.neighbors.all(key, scope, +historical)) {
-          const id = Number(row.key);
-          if (hits.has(id)) continue;
-          const note: Note = JSON.parse(String(row.note));
-          const related = { note, score: 0.5 * hit.score + 0.3 * temporalScore(note, now, date, historical) };
-          hits.set(id, related);
-          next.push([id, related]);
+      const before = hits.length;
+      for (const note of frontier) {
+        for (const neighbor of this.related(note, history, past)) {
+          add(neighbor);
+          if (hits.length >= limit) return hits;
         }
       }
-      frontier = next.sort((a, b) => b[1].score - a[1].score).slice(0, 12);
+      frontier = hits.slice(before, before + 12);
     }
-    return [...hits.values()]
-      .sort((a, b) => b.score - a.score)
-      .slice(0, limit)
-      .map((hit) => hit.note);
+    return hits;
   }
 }

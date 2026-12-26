@@ -39,6 +39,7 @@ export default defineFacet((host) => {
     });
   });
   thingServer(host, Memory, {
+    accepts: { 1: { methods: { event: { args: (old) => old } } } },
     implement: ({ caller }) => ({
       control: async ({ action, value }, ctx) => {
         if (caller.kind !== "person") throw forbidden("Owner only");
@@ -66,13 +67,18 @@ export default defineFacet((host) => {
             return { person, ref: await server.get(SessionAccess, { session, callerKey: key }) };
           }),
         );
-        const allowed = access.filter((a) => a.ref.answer.value !== null);
-        if (allowed.length !== 1 || allowed[0].person !== owner.person) return "";
+        const privateSession = () =>
+          roles.persons.value.every((person) => access.some((a) => a.person === person)) &&
+          access.every((a) => (a.ref.answer.value !== null) === (a.person === owner.person)) &&
+          access.some((a) => a.person === owner.person);
+        if (!privateSession()) return "";
         const parent = place.info.value.parent;
         if (parent === null) return "";
         const project = parent === PI_WORKSPACE ? "" : String(parent);
         if (data.project !== project) return "";
-        return service?.event(session, { ...data, person: owner.person, project }) ?? "";
+        const authorized = () => privateSession() && place.info.value.parent === parent;
+        const result = await service.event(session, { ...data, person: owner.person, project }, authorized);
+        return authorized() ? result : "";
       },
     }),
   });

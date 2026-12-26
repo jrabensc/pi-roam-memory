@@ -1,7 +1,8 @@
 {
   "name": "pi-roam-memory",
-  "version": "1.0.1",
+  "version": "0.2.0",
   "private": true,
+  "keywords": ["pi-roam-plugin", "obsidian", "memory"],
   "type": "module",
   "engines": {
     "node": ">=24"
@@ -9,7 +10,7 @@
   "scripts": {
     "check": "tsc --noEmit",
     "test": "node --test test/*.test.ts",
-    "test:pi": "node --import @earendil-works/pi-roam/v1/testing/register --test test/pi.integration.ts"
+    "test:pi": "node --import @earendil-works/pi-roam/v1/testing/register --test test/*.integration.ts"
   },
   "peerDependencies": {
     "@earendil-works/pi-roam": ">=1.10.0 <2"
