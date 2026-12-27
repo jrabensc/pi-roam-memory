@@ -64,7 +64,7 @@ async function login(ctx: Ctx<PiRoamPrincipal>, name: ProviderName, target: Requ
   return async () => {
     const { auth } = await use.authorize({}, ctx);
     if (!available() || !auth.apiKey) throw new Error("Provider no longer available");
-    const base = name === "typesafe" ? "https://api.typesafe.ai/v1" : "https://openrouter.ai/api/v1";
+    const base = "https://openrouter.ai/api/v1";
     if (auth.baseUrl && auth.baseUrl.replace(/\/+$/, "") !== base) throw new Error("Unexpected provider URL");
     return auth.apiKey;
   };
@@ -77,8 +77,7 @@ export function piProviders(host: Host<PiRoamPrincipal>): NativeProviders {
         return await host.root(
           async (ctx) => {
             const target = { scope: "global" };
-            if (provider) return !!(await login(ctx, provider, target));
-            return !!(await login(ctx, "typesafe", target)) && !!(await login(ctx, "openrouter", target));
+            return !!(await login(ctx, provider ?? "openrouter", target));
           },
           withAbortSignal(AbortSignal.timeout(5000), BACKGROUND_CONTEXT),
         );

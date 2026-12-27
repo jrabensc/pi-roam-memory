@@ -2,7 +2,7 @@ import { z } from "zod";
 import { operation } from "./types.ts";
 import { AuthorizationUnavailable, type Transport } from "./models.ts";
 
-export type ProviderName = "typesafe" | "openrouter";
+export type ProviderName = "openrouter";
 export type RequestScope = { scope: string; session?: string };
 export interface NativeProviders {
   ready(provider?: ProviderName): Promise<boolean>;
@@ -10,13 +10,13 @@ export interface NativeProviders {
 }
 
 export const models = {
-  jev: "jev-latest",
+  jev: "~typesafe/jev-latest",
   luna: "openai/gpt-6-luna-decisions",
   literal: "cloudflare/clairic",
   deep: "deepseek/deepseek-v4.1-flash-1214",
 } as const;
 const endpoints = {
-  jev: "https://api.typesafe.ai/v1/systemone",
+  jev: "https://openrouter.ai/api/v1/systemone",
   luna: "https://openrouter.ai/api/v1/systemone",
   literal: "https://openrouter.ai/api/alpha/extractions",
   deep: "https://openrouter.ai/api/v1/chat/completions",
@@ -31,8 +31,7 @@ const fields = Object.fromEntries(
 );
 const schema = z.toJSONSchema(z.object({ operations: z.array(operation) }), { target: "draft-7" });
 
-// TypeSafe uses HTTP 400 for many failures. Only this identifier denotes context overflow.
-// https://docs.typesafe.ai/api/errors.md
+// Jev (through OpenRouter) uses HTTP 400 for many failures. Only this identifier denotes context overflow.
 export class JevContextOverflow extends Error {}
 const exceeded = z.literal("max_tokens_exceeded");
 const overflow = z.object({
@@ -62,7 +61,7 @@ export function transport(
     let token: string;
     try {
       budget.throwIfAborted();
-      token = await authorize(route === "jev" ? "typesafe" : "openrouter", budget);
+      token = await authorize("openrouter", budget);
       if (!token) throw new Error();
       budget.throwIfAborted();
     } catch {

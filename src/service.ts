@@ -131,7 +131,7 @@ export class Service {
     if (this.#owner && owner !== this.#owner) throw new Error("Another owner manages this vault.");
     if (this.#switching) throw new Error("Memory settings are being saved.");
     const ready = "form" in this.#provider || (await this.#provider.ready());
-    const jevReady = ready || ("authorize" in this.#provider && (await this.#provider.ready("typesafe")));
+    const jevReady = ready;
     if (this.#switching || this.#stopping || (this.#owner && this.#owner !== owner))
       throw new Error("Settings unavailable");
     if (!this.#owner) this.#settings.capture = ready;
@@ -148,7 +148,7 @@ export class Service {
       this.validate(cfg);
       if (cfg.enabled && cfg.capture && !ready)
         throw new Error(
-          "Automatic extraction requires one standard Global TypeSafe and OpenRouter sign-in in Pi Roam with Use access.",
+          "Automatic extraction requires one standard Global OpenRouter sign-in in Pi Roam with Use access.",
         );
       this.#switching = true;
       try {

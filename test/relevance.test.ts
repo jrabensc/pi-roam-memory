@@ -40,17 +40,17 @@ test("only scoped Jev gets the current input and recent conversation in a single
   assert.equal(await gate.check(turn, recent), "yes");
   assert.equal(auth.mock.callCount(), 1);
   const [name, target, signal] = auth.mock.calls[0].arguments;
-  assert.equal(name, "typesafe");
+  assert.equal(name, "openrouter");
   assert.deepEqual(target, { scope: turn.scope, session: turn.session });
   assert.equal(fetch.mock.callCount(), 1);
   const [url, init] = fetch.mock.calls[0].arguments;
-  assert.equal(url, "https://api.typesafe.ai/v1/systemone");
+  assert.equal(url, "https://openrouter.ai/api/v1/systemone");
   assert.equal(init?.signal, signal);
   const headers = new Headers(init?.headers);
   assert.equal(headers.get("authorization"), "Bearer test-token");
   assert.equal(headers.has("TypeSafe-Danger-Zone-Long-Context"), false);
   const { model, state, questions } = JSON.parse(String(init?.body));
-  assert.equal(model, "jev-latest");
+  assert.equal(model, "~typesafe/jev-latest");
   assert.deepEqual(state, { user: turn.user, recent });
   assert.deepEqual(Object.keys(questions), ["relevant"]);
   assert.equal(questions.relevant.type, "noul");
@@ -93,7 +93,7 @@ test("only explicit context overflow drops one whole oldest user message at a ti
   const { gate, fetch, states } = setup(t);
   const user = "current input 🏔".repeat(10000);
   const history = ["older", "first".repeat(20000), "second", "third", "fourth", "fifth"];
-  // TypeSafe HTTP 400 has a string or object detail; 413 is a separate body-size error.
+  // Jev HTTP 400 has a string or object detail; 413 is a separate body-size error.
   const details = [
     { code: "max_tokens_exceeded", message: "Question exceeds context" },
     { error: "max_tokens_exceeded" },

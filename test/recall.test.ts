@@ -33,9 +33,9 @@ async function setup(
     return reply();
   });
   const service = new Service(join(dir, "data"), {
-    ready: async (provider) => provider === "typesafe",
+    ready: async () => true,
     authorize: async (name) => {
-      assert.equal(name, "typesafe");
+      assert.equal(name, "openrouter");
       return "test-only";
     },
   });
@@ -55,7 +55,7 @@ async function setup(
   };
   const snapshot = JSON.parse(await service.control("owner", "save", JSON.stringify(cfg)));
   assert.equal(snapshot.jevReady, true);
-  assert.equal(snapshot.ready, false);
+  assert.equal(snapshot.ready, true);
   const invoke = (partial: Partial<SessionEvent> = {}) => service.event("s", { ...request, ...partial });
   const id = (await invoke({ user: "/remember " + note, source: "1:1" })).split(" ")[1];
   assert.ok(id);
