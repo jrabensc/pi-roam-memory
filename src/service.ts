@@ -146,21 +146,30 @@ export class Service {
       const initial = await this.readiness(this.#settings);
       if (this.#switching || this.#stopping || (this.#owner && this.#owner !== owner))
         throw new Error("Settings unavailable");
-      this.#settings.capture = initial.ready;
+      // Another owner's first save can finish while readiness is pending.
+      if (!this.#owner) this.#settings.capture = initial.ready;
     }
     if (action === "save") {
       const raw = JSON.parse(value);
-      // Session controls may have changed since a settings panel was opened.
-      const cfg = options.parse({
+      const draft = options.parse({
         // An older control panel doesn't know the new fields. Don't reset them.
         ...this.#settings,
         ...raw,
         projects: this.#settings.projects,
         temporary: this.#settings.temporary,
       });
+      this.validate(draft);
+      const next = await this.readiness(draft);
+      if (this.#switching || this.#stopping || (this.#owner && this.#owner !== owner))
+        throw new Error("Settings unavailable");
+      // Session controls (/memory temporary, /memory off) may have changed during the await.
+      const cfg = options.parse({
+        ...this.#settings,
+        ...raw,
+        projects: this.#settings.projects,
+        temporary: this.#settings.temporary,
+      });
       this.validate(cfg);
-      const next = await this.readiness(cfg);
-      if (this.#switching || this.#stopping) throw new Error("Settings unavailable");
       if (cfg.enabled && cfg.capture && !next.ready) {
         const needs =
           cfg.jevProvider === "typesafe"

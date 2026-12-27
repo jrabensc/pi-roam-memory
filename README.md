@@ -48,7 +48,7 @@ Search runs locally. The selected conversation model sees recalled excerpts when
 | Characters per memory | 1,000 | Maximum length of each note's body excerpt. |
 | Total characters | 2,000 | Maximum across serialized automatic notes, including IDs, dates, punctuation and separators. Time and the fixed instruction identifying memory are separate. |
 
-All five settings are adjustable. Saved switches, including a saved **off**, survive an upgrade. Configurations with no previous recall switch take the new on-by-default setting. The old estimated-token setting is retired. There is no accurate conversion between that estimate and characters, so missing character settings take the defaults above.
+All six settings are adjustable. Saved switches, including a saved **off**, survive an upgrade. Configurations with no previous recall switch take the new on-by-default setting. The old estimated-token setting is retired. There is no accurate conversion between that estimate and characters, so missing character settings take the defaults above.
 
 Jev sees the current user message and up to five previous eligible user messages in the active Pi conversation. The text comes from Pi, not the vault or the journal. Only previously admitted user turns from the same conversation and scope qualify; commands, temporary turns, shared turns and forgotten sources are excluded. The classifier does not receive the whole conversation, assistant answers or tool output. The sign-in of the configured Jev provider is required for this check. If the same input leads to more model calls during tool use, the worker does not classify it again.
 

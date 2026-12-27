@@ -128,10 +128,10 @@ function Panel({ held, readOnly }: ThingSettingsProps<typeof Memory>) {
       </RowNote>
       <RowNote>
         {snap.ready
-          ? draft.jevProvider === "typesafe"
+          ? snap.settings.jevProvider === "typesafe"
             ? "Automatic extraction uses your TypeSafe and OpenRouter sign-ins from Pi Roam."
             : "Automatic extraction uses your OpenRouter sign-in from Pi Roam."
-          : draft.jevProvider === "typesafe"
+          : snap.settings.jevProvider === "typesafe"
             ? "For automatic extraction, sign in to TypeSafe and OpenRouter in Pi Roam’s Global settings. Use one standard provider of each kind with Use access. Memory tools, /recall and journaling need neither."
             : "For automatic extraction, sign in to OpenRouter in Pi Roam’s Global settings. Use one standard provider with Use access. Memory tools, /recall and journaling need neither."}
       </RowNote>
@@ -195,7 +195,7 @@ function Panel({ held, readOnly }: ThingSettingsProps<typeof Memory>) {
           ? "Off"
           : snap.jevReady
             ? snap.lastRecall
-            : draft.jevProvider === "typesafe"
+            : snap.settings.jevProvider === "typesafe"
               ? "TypeSafe unavailable"
               : "OpenRouter unavailable"}{" "}
         · Tools: {snap.online && snap.settings.memoryTools ? "On" : "Off"}
