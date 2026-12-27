@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Add a `Jev provider` setting: use TypeSafe directly (`jev-latest`) or route Jev through OpenRouter (`~typesafe/jev-latest`). OpenRouter keeps one sign-in for Jev and all extraction models; TypeSafe keeps the original direct route.
 - Enable automatic recall by default when memory is enabled; preserve saved switches. Set the Jev deadline and minimum probability in Settings (defaults: 5 seconds and 80%).
 - Use up to five complete prior user messages from Pi instead of two truncated journal entries. On a Jev context-size error, drop the oldest previous message first.
 - Keep recall results in Pi's native conversation history without changing the user's original input. Check the active context for prior excerpts and keep the clock transient.

@@ -36,7 +36,7 @@ test(
     const root = process.cwd();
     const s = await testServer({ plugins: [root, TEST_MODEL_PROVIDER] }, ctx);
     try {
-      await signIn(s, "openrouter", "history-fixture");
+      await signIn(s, "typesafe", "history-fixture");
       const principal = await owner(s, ctx);
       await s.host.root(
         async (c) => {

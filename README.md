@@ -41,7 +41,8 @@ Search runs locally. The selected conversation model sees recalled excerpts when
 
 | Setting | Default | Meaning |
 | --- | --- | --- |
-| Recall selectively with Jev | On | Use the Global OpenRouter sign-in (Jev) to decide if personal knowledge could improve a reply. |
+| Recall selectively with Jev | On | Use the configured Jev provider to decide if personal knowledge could improve a reply. |
+| Jev provider | TypeSafe | `TypeSafe` calls Jev directly with the Global TypeSafe sign-in (`jev-latest`). `OpenRouter` calls Jev through the Global OpenRouter sign-in (`~typesafe/jev-latest`). |
 | Jev timeout | 5 seconds | One deadline for authorization and all attempts. |
 | Minimum probability | 80% | Search when Jev's probability is at or above this value. This does not change background classification. |
 | Characters per memory | 1,000 | Maximum length of each note's body excerpt. |
@@ -49,7 +50,7 @@ Search runs locally. The selected conversation model sees recalled excerpts when
 
 All five settings are adjustable. Saved switches, including a saved **off**, survive an upgrade. Configurations with no previous recall switch take the new on-by-default setting. The old estimated-token setting is retired. There is no accurate conversion between that estimate and characters, so missing character settings take the defaults above.
 
-Jev sees the current user message and up to five previous eligible user messages in the active Pi conversation. The text comes from Pi, not the vault or the journal. Only previously admitted user turns from the same conversation and scope qualify; commands, temporary turns, shared turns and forgotten sources are excluded. The classifier does not receive the whole conversation, assistant answers or tool output. The OpenRouter sign-in is required for this check. If the same input leads to more model calls during tool use, the worker does not classify it again.
+Jev sees the current user message and up to five previous eligible user messages in the active Pi conversation. The text comes from Pi, not the vault or the journal. Only previously admitted user turns from the same conversation and scope qualify; commands, temporary turns, shared turns and forgotten sources are excluded. The classifier does not receive the whole conversation, assistant answers or tool output. The sign-in of the configured Jev provider is required for this check. If the same input leads to more model calls during tool use, the worker does not classify it again.
 
 Messages are sent whole. If Jev reports context overflow, the plugin drops the oldest previous message and tries again within the original deadline. The current message is never cut. If it alone is too large, authorization fails, the deadline expires or Jev returns a low probability, the conversation continues without automatic notes. Time awareness still works. Refresh processing status in Settings to see the last decision.
 
@@ -72,9 +73,9 @@ For example, ask **“Read everything about my balcony garden and give me a time
 
 ## Optional: automatic extraction
 
-If you already use the standard **OpenRouter** provider at Global in Pi Roam, enable **Extract memories automatically** and save. No separate keys, environment variables, or restart are required. Otherwise, add the missing sign-in in **Global → Settings → + New → Model provider**, then refresh the memory settings.
+Extraction and reviews always use OpenRouter. If you already use the standard **OpenRouter** provider at Global in Pi Roam, enable **Extract memories automatically** and save. If **Jev provider** is **TypeSafe**, also sign in to TypeSafe; choose **OpenRouter** for Jev provider to use a single OpenRouter sign-in for everything. No separate keys, environment variables, or restart are required. Otherwise, add the missing sign-in in **Global → Settings → + New → Model provider**, then refresh the memory settings.
 
-The server asks Pi Roam for authorization on each provider request. Key rotation and removal take effect on the next request. The plugin does not save keys. It requires one unambiguous Global OpenRouter login with **Use** access for the origin. It does not route through custom gateways, project-only accounts, or providers with custom connection/model configuration (including `models.json` entries that require a worker-bound model revision). Provider readiness checks sign-in metadata, not billing or live inference.
+The server asks Pi Roam for authorization on each provider request. Key rotation and removal take effect on the next request. The plugin does not save keys. It requires one unambiguous Global OpenRouter login with **Use** access for the origin, and when Jev provider is TypeSafe also one Global TypeSafe login. It does not route through custom gateways, project-only accounts, or providers with custom connection/model configuration (including `models.json` entries that require a worker-bound model revision). Provider readiness checks sign-in metadata, not billing or live inference.
 
 This enables background classification, extraction and scheduled reviews. It sends eligible text and relevant notes to external providers and may incur charges. Refresh processing status to see pending and failed jobs. **Consolidate now** queues a deep review; **Rebuild index** refreshes search after external edits.
 
@@ -95,7 +96,7 @@ Memory operates in main conversations where the owner is the only person with se
 
 **Previous recall results can remain in conversation history**, just like tool results and assistant replies. Turning off memory, changing scope, marking a file private or forgetting a note does not rewrite that history. Start a fresh conversation before sharing.
 
-With extraction on, eligible user text and context go to OpenRouter, which routes TypeSafe Jev and, conditionally, Luna Decisions. Clairic supplies literal spans. DeepSeek V4.1 Flash 1214 receives text, judgments and relevant notes, with reasoning off for normal extraction and on for ambiguity, conflicts and review. Reviews can process notes across the entire eligible scope. No live provider requests are needed to run the tests. No model can directly write files or execute a forget command.
+With extraction on, eligible user text and context go to OpenRouter, which routes Luna Decisions, Clairic literal spans and DeepSeek V4.1 Flash 1214 extraction and review; when Jev provider is TypeSafe, Jev runs directly through TypeSafe, otherwise through OpenRouter. DeepSeek receives text, judgments and relevant notes, with reasoning off for normal extraction and on for ambiguity, conflicts and review. Reviews can process notes across the entire eligible scope. No live provider requests are needed to run the tests. No model can directly write files or execute a forget command.
 
 Markdown stores knowledge, relationships, dated sources and history. Use YAML `private: true` or a `Private/` folder to exclude a note. Hidden paths, symbolic links and malformed metadata are skipped. Other readable Markdown in the dedicated folder can participate in recall and model review, including manually authored notes. Files without scope metadata default to global for plain notes. Preserve managed IDs and scope. The watcher follows moves and edits. Conflicting writes are rejected; a simultaneous external edit is not protected by a cross-process file lock. Duplicate IDs require manual resolution.
 

@@ -146,8 +146,10 @@ test(
         return Response.json({ data: [] });
       });
       assert.equal(await auth.ready(), false);
-      const one = await signIn(s, "openrouter", "fixture-one");
-      assert.equal(await auth.ready("openrouter"), true);
+      const one = await signIn(s, "typesafe", "fixture-one");
+      assert.equal(await auth.ready("typesafe"), true);
+      assert.equal(await auth.ready(), false);
+      await signIn(s, "openrouter", "fixture-two");
       assert.equal(await auth.ready(), true);
       await s.host.root(
         async (c) => {
@@ -158,7 +160,7 @@ test(
           const admin = withTicks(ref, "manage")!;
           const value = await admin.control({ action: "load", value: "" }, c);
           assert.equal(JSON.parse(value).ready, true);
-          assert.doesNotMatch(value, /fixture-one/);
+          assert.doesNotMatch(value, /fixture-one|fixture-two/);
           const saved = await admin.control(
             {
               action: "save",
@@ -174,7 +176,7 @@ test(
             c,
           );
           assert.equal(JSON.parse(saved).online, true);
-          assert.doesNotMatch(saved, /fixture-one/);
+          assert.doesNotMatch(saved, /fixture-one|fixture-two/);
         },
         budget,
         { principal },
@@ -250,13 +252,13 @@ test(
         await io.decide("luna", {}, {});
         await io.extract("sample");
         await io.generate(false, "", "");
-        await signIn(s, "openrouter", "fixture-new", true);
+        await signIn(s, "typesafe", "fixture-new", true);
         await io.decide("jev", {}, {});
         assert.deepEqual(received, [
           "Bearer fixture-one",
-          "Bearer fixture-one",
-          "Bearer fixture-one",
-          "Bearer fixture-one",
+          "Bearer fixture-two",
+          "Bearer fixture-two",
+          "Bearer fixture-two",
           "Bearer fixture-new",
         ]);
         await s.host.root(

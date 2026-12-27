@@ -343,7 +343,7 @@ test("denied Pi authorization fails closed without disclosure or fallback", asyn
   );
   await assert.rejects(m.form(turn, []), { message: "Pi Roam provider authorization unavailable" });
   assert.equal(sent, false);
-  assert.deepEqual(attempts, ["openrouter"]);
+  assert.deepEqual(attempts, ["typesafe"]);
 });
 
 test("restored forgotten files and revisions stay absent from all read paths", async (t) => {

@@ -33,9 +33,9 @@ async function setup(
     return reply();
   });
   const service = new Service(join(dir, "data"), {
-    ready: async () => true,
+    ready: async (provider) => provider === "typesafe",
     authorize: async (name) => {
-      assert.equal(name, "openrouter");
+      assert.equal(name, "typesafe");
       return "test-only";
     },
   });
@@ -55,13 +55,60 @@ async function setup(
   };
   const snapshot = JSON.parse(await service.control("owner", "save", JSON.stringify(cfg)));
   assert.equal(snapshot.jevReady, true);
-  assert.equal(snapshot.ready, true);
+  assert.equal(snapshot.ready, false);
   const invoke = (partial: Partial<SessionEvent> = {}) => service.event("s", { ...request, ...partial });
   const id = (await invoke({ user: "/remember " + note, source: "1:1" })).split(" ")[1];
   assert.ok(id);
   const read = () => invoke({ kind: "tool", user: JSON.stringify({ op: "read", id }) });
   return { service, calls, cfg, invoke, read, id };
 }
+test("jevProvider selects OpenRouter-only or TypeSafe readiness", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "pi-provider-"));
+  const signedIn = new Set(["openrouter"]);
+  const readyCalls: string[] = [];
+  const service = new Service(join(dir, "data"), {
+    ready: async (provider) => {
+      if (provider) readyCalls.push(provider);
+      return provider ? signedIn.has(provider) : signedIn.has("openrouter") && signedIn.has("typesafe");
+    },
+    authorize: async () => "test-only",
+  });
+  t.after(async () => {
+    await service.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const cfg = {
+    vault: dir,
+    enabled: true,
+    autoRecall: true,
+    capture: true,
+    journal: false,
+    daily: false,
+    weekly: false,
+  };
+  const openrouter = JSON.parse(
+    await service.control("owner", "save", JSON.stringify({ ...cfg, jevProvider: "openrouter" })),
+  );
+  assert.equal(openrouter.ready, true);
+  assert.equal(openrouter.jevReady, true);
+  assert.deepEqual(readyCalls.slice(-2), ["openrouter", "openrouter"]);
+  await assert.rejects(
+    service.control("owner", "save", JSON.stringify({ ...cfg, jevProvider: "typesafe" })),
+    /TypeSafe and OpenRouter/,
+  );
+  signedIn.add("typesafe");
+  const typesafe = JSON.parse(
+    await service.control("owner", "save", JSON.stringify({ ...cfg, jevProvider: "typesafe" })),
+  );
+  assert.equal(typesafe.ready, true);
+  assert.equal(typesafe.jevReady, true);
+  signedIn.delete("typesafe");
+  const status = JSON.parse(await service.control("owner", "load", ""));
+  assert.equal(status.settings.jevProvider, "typesafe");
+  assert.equal(status.ready, false);
+  assert.equal(status.jevReady, false);
+});
+
 test("only a high-confidence decision injects new notes, once per input, with no request history sent", async (t) => {
   let probability = 0.2;
   const { service, calls, invoke, read } = await setup(t, {}, async () => decision(probability));
