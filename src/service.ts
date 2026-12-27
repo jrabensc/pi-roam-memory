@@ -12,7 +12,7 @@ import { join, isAbsolute } from "node:path";
 import { Engine } from "./engine.ts";
 import { commandOf } from "./commands.ts";
 import { options, scopes, type Settings } from "./config.ts";
-import { transport, type NativeProviders, type RequestScope } from "./transport.ts";
+import { transport, type JevProvider, type NativeProviders, type RequestScope } from "./transport.ts";
 import { RelevanceGate } from "./relevance.ts";
 import { Models } from "./models.ts";
 import type { Turn, Intelligence } from "./types.ts";
@@ -31,9 +31,11 @@ export interface SessionEvent {
   answer: string;
   ids: string[];
 }
-function nativeModels(providers: NativeProviders, signal: AbortSignal): Intelligence {
+function nativeModels(providers: NativeProviders, signal: AbortSignal, jevProvider: JevProvider): Intelligence {
   const at = (target: RequestScope) =>
-    new Models(transport((name, budget) => providers.authorize(name, target, budget), fetch, signal));
+    new Models(
+      transport((name, budget) => providers.authorize(name, target, budget), fetch, signal, "background", jevProvider),
+    );
   return {
     form(turn, notes) {
       return at({ scope: turn.scope, session: turn.session }).form(turn, notes);
@@ -90,6 +92,13 @@ export class Service {
       throw new Error("Choose an existing absolute vault path.");
     if (settings.zone) new Intl.DateTimeFormat("en", { timeZone: settings.zone });
   }
+  private async readiness(cfg: Settings) {
+    if ("form" in this.#provider) return { ready: true, jevReady: true };
+    const openrouter = await this.#provider.ready("openrouter");
+    if (cfg.jevProvider === "openrouter") return { ready: openrouter, jevReady: openrouter };
+    const typesafe = await this.#provider.ready("typesafe");
+    return { ready: openrouter && typesafe, jevReady: typesafe };
+  }
   private persist() {
     mkdirSync(this.dir, { recursive: true, mode: 0o700 });
     const tmp = join(this.dir, randomUUID() + ".tmp");
@@ -109,7 +118,9 @@ export class Service {
       .digest("hex");
     this.#controller = new AbortController();
     const models =
-      "form" in this.#provider ? this.#provider : nativeModels(this.#provider, this.#controller.signal);
+      "form" in this.#provider
+        ? this.#provider
+        : nativeModels(this.#provider, this.#controller.signal, cfg.jevProvider);
     this.#engine = new Engine(root, join(this.dir, id + ".sqlite"), cfg, models);
     if (cfg.autoRecall && "authorize" in this.#provider)
       this.#gate = new RelevanceGate(this.#provider, this.#controller.signal, cfg);
@@ -130,26 +141,42 @@ export class Service {
   async control(owner: string, action: "load" | "save" | "rebuild" | "review", value: string) {
     if (this.#owner && owner !== this.#owner) throw new Error("Another owner manages this vault.");
     if (this.#switching) throw new Error("Memory settings are being saved.");
-    const ready = "form" in this.#provider || (await this.#provider.ready());
-    const jevReady = ready || ("authorize" in this.#provider && (await this.#provider.ready("typesafe")));
-    if (this.#switching || this.#stopping || (this.#owner && this.#owner !== owner))
-      throw new Error("Settings unavailable");
-    if (!this.#owner) this.#settings.capture = ready;
+    if (this.#stopping || (this.#owner && this.#owner !== owner)) throw new Error("Settings unavailable");
+    if (!this.#owner) {
+      const initial = await this.readiness(this.#settings);
+      if (this.#switching || this.#stopping || (this.#owner && this.#owner !== owner))
+        throw new Error("Settings unavailable");
+      // Another owner's first save can finish while readiness is pending.
+      if (!this.#owner) this.#settings.capture = initial.ready;
+    }
     if (action === "save") {
       const raw = JSON.parse(value);
-      // Session controls may have changed since a settings panel was opened.
-      const cfg = options.parse({
+      const draft = options.parse({
         // An older control panel doesn't know the new fields. Don't reset them.
         ...this.#settings,
         ...raw,
         projects: this.#settings.projects,
         temporary: this.#settings.temporary,
       });
+      this.validate(draft);
+      const next = await this.readiness(draft);
+      if (this.#switching || this.#stopping || (this.#owner && this.#owner !== owner))
+        throw new Error("Settings unavailable");
+      // Session controls (/memory temporary, /memory off) may have changed during the await.
+      const cfg = options.parse({
+        ...this.#settings,
+        ...raw,
+        projects: this.#settings.projects,
+        temporary: this.#settings.temporary,
+      });
       this.validate(cfg);
-      if (cfg.enabled && cfg.capture && !ready)
-        throw new Error(
-          "Automatic extraction requires one standard Global TypeSafe and OpenRouter sign-in in Pi Roam with Use access.",
-        );
+      if (cfg.enabled && cfg.capture && !next.ready) {
+        const needs =
+          cfg.jevProvider === "typesafe"
+            ? "one standard Global TypeSafe and OpenRouter sign-in in Pi Roam with Use access"
+            : "one standard Global OpenRouter sign-in in Pi Roam with Use access";
+        throw new Error(`Automatic extraction requires ${needs}.`);
+      }
       this.#switching = true;
       try {
         await this.stop();
@@ -170,14 +197,15 @@ export class Service {
       if (!this.#settings.capture) throw new Error("Enable automatic extraction first.");
       this.#engine?.consolidate();
     }
+    const readiness = await this.readiness(this.#settings);
     return JSON.stringify({
       settings: this.#settings,
       online: !!this.#engine,
       notes: this.#engine?.size,
       queue: this.#engine?.queue.stats(),
       error: this.#error,
-      ready,
-      jevReady,
+      ready: readiness.ready,
+      jevReady: readiness.jevReady,
       lastRecall: this.#lastRecall,
     });
   }

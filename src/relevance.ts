@@ -4,7 +4,7 @@ import { JevContextOverflow, transport, type NativeProviders } from "./transport
 import type { Turn } from "./types.ts";
 
 type Decision = "yes" | "no" | "timeout" | "unavailable";
-type RecallSettings = Pick<Settings, "recallTimeoutSeconds" | "recallConfidencePercent">;
+type RecallSettings = Pick<Settings, "recallTimeoutSeconds" | "recallConfidencePercent" | "jevProvider">;
 const questions = {
   relevant: {
     type: "bool",
@@ -24,6 +24,7 @@ export class RelevanceGate {
   readonly #signal: AbortSignal;
   readonly #budgetMs: number;
   readonly #threshold: number;
+  readonly #jevProvider: Settings["jevProvider"];
   readonly #inFlight = new Map<string, Promise<Decision>>();
   #generation = new AbortController();
 
@@ -32,6 +33,7 @@ export class RelevanceGate {
     this.#signal = signal;
     this.#budgetMs = cfg.recallTimeoutSeconds * 1000;
     this.#threshold = cfg.recallConfidencePercent / 100;
+    this.#jevProvider = cfg.jevProvider;
   }
 
   clear(): void {
@@ -76,6 +78,7 @@ export class RelevanceGate {
         },
         signal,
         "recall",
+        this.#jevProvider,
       );
       while (!signal.aborted && !expired()) {
         let answers;

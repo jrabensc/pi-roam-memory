@@ -62,6 +62,53 @@ async function setup(
   const read = () => invoke({ kind: "tool", user: JSON.stringify({ op: "read", id }) });
   return { service, calls, cfg, invoke, read, id };
 }
+test("jevProvider selects OpenRouter-only or TypeSafe readiness", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "pi-provider-"));
+  const signedIn = new Set(["openrouter"]);
+  const readyCalls: string[] = [];
+  const service = new Service(join(dir, "data"), {
+    ready: async (provider) => {
+      if (provider) readyCalls.push(provider);
+      return provider ? signedIn.has(provider) : signedIn.has("openrouter") && signedIn.has("typesafe");
+    },
+    authorize: async () => "test-only",
+  });
+  t.after(async () => {
+    await service.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const cfg = {
+    vault: dir,
+    enabled: true,
+    autoRecall: true,
+    capture: true,
+    journal: false,
+    daily: false,
+    weekly: false,
+  };
+  const openrouter = JSON.parse(
+    await service.control("owner", "save", JSON.stringify({ ...cfg, jevProvider: "openrouter" })),
+  );
+  assert.equal(openrouter.ready, true);
+  assert.equal(openrouter.jevReady, true);
+  assert.deepEqual(readyCalls.slice(-2), ["openrouter", "openrouter"]);
+  await assert.rejects(
+    service.control("owner", "save", JSON.stringify({ ...cfg, jevProvider: "typesafe" })),
+    /TypeSafe and OpenRouter/,
+  );
+  signedIn.add("typesafe");
+  const typesafe = JSON.parse(
+    await service.control("owner", "save", JSON.stringify({ ...cfg, jevProvider: "typesafe" })),
+  );
+  assert.equal(typesafe.ready, true);
+  assert.equal(typesafe.jevReady, true);
+  signedIn.delete("typesafe");
+  const status = JSON.parse(await service.control("owner", "load", ""));
+  assert.equal(status.settings.jevProvider, "typesafe");
+  assert.equal(status.ready, false);
+  assert.equal(status.jevReady, false);
+});
+
 test("only a high-confidence decision injects new notes, once per input, with no request history sent", async (t) => {
   let probability = 0.2;
   const { service, calls, invoke, read } = await setup(t, {}, async () => decision(probability));
@@ -226,4 +273,79 @@ test("only Pi user messages with matching clock entries reach Jev, even without 
     visible: "Assistant-only material",
   });
   assert.deepEqual(calls.at(-1), { user: request.user, recent: prior.slice(1).map((m) => m.user) });
+});
+
+test("a pending settings save does not overwrite /memory temporary or /memory off", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "pi-save-race-"));
+  let delayed: PromiseWithResolvers<boolean> | undefined;
+  let defer = false;
+  const service = new Service(join(dir, "data"), {
+    ready: async () => (defer && delayed ? await delayed.promise : true),
+    authorize: async () => "test-only",
+  });
+  t.after(async () => {
+    await service.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const base = {
+    vault: dir,
+    enabled: true,
+    capture: true,
+    journal: false,
+    daily: false,
+    weekly: false,
+    jevProvider: "openrouter",
+  };
+  assert.equal(JSON.parse(await service.control("owner", "save", JSON.stringify(base))).settings.capture, true);
+  delayed = Promise.withResolvers<boolean>();
+  defer = true;
+  const pending = service.control("owner", "save", JSON.stringify({ ...base, zone: "Europe/Berlin" }));
+  const event = { ...request, person: "owner", answer: "", ids: [] };
+  assert.match(await service.event("s", { ...event, project: "", user: "/memory temporary" }), /applied/);
+  assert.match(
+    await service.event("s", { ...event, project: "p1", user: "/memory off", source: "1:3" }),
+    /applied/,
+  );
+  defer = false;
+  delayed.resolve(true);
+  const saved = JSON.parse(await pending).settings;
+  assert.deepEqual(saved.temporary, ["s"]);
+  assert.equal(saved.projects.p1, "off");
+  assert.equal(saved.zone, "Europe/Berlin");
+});
+
+test("a pending initial load cannot re-enable extraction after a concurrent first save", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "pi-load-race-"));
+  const gate = Promise.withResolvers<boolean>();
+  let calls = 0;
+  const service = new Service(join(dir, "data"), {
+    ready: async () => {
+      calls++;
+      return calls === 1 ? gate.promise : true;
+    },
+    authorize: async () => "test-only",
+  });
+  t.after(async () => {
+    await service.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const loading = service.control("owner", "load", "");
+  assert.equal(calls, 1);
+  const saved = JSON.parse(
+    await service.control(
+      "owner",
+      "save",
+      JSON.stringify({
+        vault: dir,
+        enabled: true,
+        capture: false,
+        journal: false,
+        daily: false,
+        weekly: false,
+      }),
+    ),
+  );
+  assert.equal(saved.settings.capture, false);
+  gate.resolve(true);
+  assert.equal(JSON.parse(await loading).settings.capture, false);
 });

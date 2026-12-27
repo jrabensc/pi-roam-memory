@@ -11,6 +11,7 @@ export const options = z.object({
   journal: z.boolean().default(true),
   autoRecall: z.boolean().default(true),
   memoryTools: z.boolean().default(true),
+  jevProvider: z.enum(["typesafe", "openrouter"]).default("typesafe"),
   // Seconds; Node timers accept up to a signed 32-bit millisecond delay.
   recallTimeoutSeconds: z
     .number()

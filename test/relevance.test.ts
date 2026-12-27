@@ -57,6 +57,19 @@ test("only scoped Jev gets the current input and recent conversation in a single
   assert.match(questions.relevant.instructions, /outside the current conversation/);
 });
 
+test("Jev can use OpenRouter's System One route when configured", async (t) => {
+  const { gate, auth, fetch } = setup(t, undefined, { jevProvider: "openrouter" });
+  assert.equal(await gate.check(turn, recent), "yes");
+  const [name] = auth.mock.calls[0].arguments;
+  assert.equal(name, "openrouter");
+  const [url, init] = fetch.mock.calls[0].arguments;
+  assert.equal(url, "https://openrouter.ai/api/v1/systemone");
+  const { model, state, questions } = JSON.parse(String(init?.body));
+  assert.equal(model, "~typesafe/jev-latest");
+  assert.deepEqual(state, { user: turn.user, recent });
+  assert.equal(questions.relevant.type, "noul");
+});
+
 test("only high probability passes; missing, malformed and failed responses are unavailable", async (t) => {
   const { gate, fetch } = setup(t);
   const cases = [

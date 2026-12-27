@@ -109,19 +109,36 @@ function Panel({ held, readOnly }: ThingSettingsProps<typeof Memory>) {
           />
         </label>
       ))}
+      <label style={{ display: "grid", gap: 4 }}>
+        Jev provider
+        <select
+          style={field}
+          disabled={disabled}
+          value={draft.jevProvider}
+          onChange={(e) => setDraft({ ...draft, jevProvider: e.target.value as Settings["jevProvider"] })}
+        >
+          <option value="typesafe">TypeSafe (direct)</option>
+          <option value="openrouter">OpenRouter</option>
+        </select>
+      </label>
       <RowNote>
         Use a dedicated folder. Automatic extraction sends eligible conversations and relevant notes to
-        TypeSafe and OpenRouter. Use /memory temporary before a private chat.
+        OpenRouter. Jev recall uses {draft.jevProvider === "typesafe" ? "TypeSafe directly" : "OpenRouter"}. Use
+        /memory temporary before a private chat.
       </RowNote>
       <RowNote>
         {snap.ready
-          ? "Automatic extraction uses your TypeSafe and OpenRouter sign-ins from Pi Roam."
-          : "For automatic extraction, sign in to TypeSafe and OpenRouter in Pi Roam’s Global settings. Use one standard provider of each kind with Use access. Memory tools, /recall and journaling need neither."}
+          ? snap.settings.jevProvider === "typesafe"
+            ? "Automatic extraction uses your TypeSafe and OpenRouter sign-ins from Pi Roam."
+            : "Automatic extraction uses your OpenRouter sign-in from Pi Roam."
+          : snap.settings.jevProvider === "typesafe"
+            ? "For automatic extraction, sign in to TypeSafe and OpenRouter in Pi Roam’s Global settings. Use one standard provider of each kind with Use access. Memory tools, /recall and journaling need neither."
+            : "For automatic extraction, sign in to OpenRouter in Pi Roam’s Global settings. Use one standard provider with Use access. Memory tools, /recall and journaling need neither."}
       </RowNote>
       <RowNote>
-        Selective recall sends your current message and up to five previous messages from this conversation to
-        TypeSafe, even with journaling off. Recalled notes and tool results go to your chat model and can
-        remain in conversation history.
+        Selective recall sends your current message and up to five previous messages from this conversation to{" "}
+        {draft.jevProvider === "typesafe" ? "TypeSafe (Jev)" : "OpenRouter (Jev)"}, even with journaling off.
+        Recalled notes and tool results go to your chat model and can remain in conversation history.
       </RowNote>
       <RowList>
         {(Object.keys(switches) as (keyof typeof switches)[]).map((key) => (
@@ -178,7 +195,9 @@ function Panel({ held, readOnly }: ThingSettingsProps<typeof Memory>) {
           ? "Off"
           : snap.jevReady
             ? snap.lastRecall
-            : "TypeSafe unavailable"}{" "}
+            : snap.settings.jevProvider === "typesafe"
+              ? "TypeSafe unavailable"
+              : "OpenRouter unavailable"}{" "}
         · Tools: {snap.online && snap.settings.memoryTools ? "On" : "Off"}
       </RowNote>
       <output>
